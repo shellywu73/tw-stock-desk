@@ -789,8 +789,8 @@
       },
       legend: { show: false },
       grid: [
-        { left: 10, right: 54, top: 20, height: `${state.klineRatio}%`, show: true, borderColor: "#334155", borderWidth: 1 },
-        { left: 10, right: 54, top: `${state.klineRatio + 5}%`, height: `${Math.max(10, 88 - state.klineRatio)}%`, show: true, borderColor: "#334155", borderWidth: 1 },
+        { left: 6, right: window.innerWidth <= 820 ? 44 : 54, top: 20, height: `${state.klineRatio}%`, show: true, borderColor: "#334155", borderWidth: 1 },
+        { left: 6, right: window.innerWidth <= 820 ? 44 : 54, top: `${state.klineRatio + 5}%`, height: `${Math.max(10, 88 - state.klineRatio)}%`, show: true, borderColor: "#334155", borderWidth: 1 },
       ],
       xAxis: [
         {
@@ -1651,10 +1651,14 @@
   async function bootstrap() {
     bindEvents();
 
-    // Load Panel State
+    // Load Panel State (手機預設先收合左側自選股，直接看 K 線)
+    const isMobile = window.innerWidth <= 820;
+    if (isMobile) {
+      state.leftOpen = false;
+    }
     try {
       const pState = JSON.parse(localStorage.getItem(PANEL_STATE_KEY) || "{}");
-      if (typeof pState.leftOpen === "boolean") state.leftOpen = pState.leftOpen;
+      if (!isMobile && typeof pState.leftOpen === "boolean") state.leftOpen = pState.leftOpen;
       if (typeof pState.rightOpen === "boolean") state.rightOpen = pState.rightOpen;
     } catch (_) {}
     const savedLeftWidth = localStorage.getItem("tw_stock_desk_left_width");
