@@ -8,7 +8,9 @@ GitHub Pages 靜態網頁打包腳本
 import json
 import os
 import shutil
+import subprocess
 import sys
+import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
@@ -22,8 +24,23 @@ STOCK_API_DIR = os.path.join(API_DIR, "stock")
 sys.path.insert(0, BASE_DIR)
 import server  # noqa: E402
 
+# 台灣50、產業龍頭、近期主流熱門族群與美股指標
 EXTRA_STATIC_SYMBOLS = [
-    "^TWII", "2382", "2308", "2303", "2603", "6245", "6214",
+    "^TWII",
+    # 半導體 / IC設計 / 晶圓代工 / 封測
+    "2330", "2454", "2303", "3711", "3034", "2379", "3443", "3661", "5274", "6415", "6531", "3529", "2408", "2344",
+    # AI 伺服器 / 代工 / 散熱 / 機殼 / 電源 / 滑軌
+    "2317", "2382", "3231", "6669", "2356", "2376", "2308", "2301", "3017", "3324", "3653", "2059", "3533", "8210", "2324",
+    # PCB / CCL / 載板 / 光通訊 / 網通
+    "2383", "6274", "6213", "3037", "3189", "8046", "2368", "2345", "3363", "3081", "4979", "6442", "3163", "4908",
+    # 設備 / 特化 / 面板 / 光電
+    "3131", "3583", "6187", "1560", "3680", "2404", "6196", "3008", "3481", "2409",
+    # 重電 / 綠能 / 航運 / 傳產 / 金融龍頭
+    "1519", "1513", "1503", "1514", "2603", "2609", "2615", "2618", "2610",
+    "2881", "2882", "2891", "2886", "2884", "2885", "2892", "5880", "1216", "2002", "1101", "1301", "1303", "2912",
+    # 使用者常用與範例股
+    "6245", "6214",
+    # 美股指標
     "NVDA", "AAPL", "TSLA", "MSFT", "QQQ",
 ]
 
@@ -42,25 +59,164 @@ def _safe_float(val, default=0.0):
         return default
 
 
+SHIOAJI_DIR = os.path.join(BASE_DIR, "data", "shioaji-data")
+SHIOAJI_FIN_DIR = os.path.join(SHIOAJI_DIR, "v1", "tw", "financials", "json")
+
+
+def sync_shioaji_data() -> bool:
+    """從 GitHub 同步 Sinotrade/shioaji-data（公開歷史財報與月營收），存於 data/shioaji-data（已列入 .gitignore）。"""
+    os.makedirs(os.path.dirname(SHIOAJI_DIR), exist_ok=True)
+    try:
+        if os.path.isdir(os.path.join(SHIOAJI_DIR, ".git")):
+            subprocess.run(
+                ["git", "-C", SHIOAJI_DIR, "pull", "--ff-only"],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+            )
+        else:
+            subprocess.run(
+                ["git", "clone", "--depth", "1", "https://github.com/Sinotrade/shioaji-data.git", SHIOAJI_DIR],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=90,
+            )
+        return os.path.isdir(SHIOAJI_FIN_DIR)
+    except Exception as e:
+        print(f"  Shioaji 公開財報庫同步失敗（將退回 OpenAPI / FinMind）: {e}")
+        return os.path.isdir(SHIOAJI_FIN_DIR)
+
+
+def _find_col(cols_dict: dict, keywords: list):
+    for k, v in cols_dict.items():
+        if isinstance(v, list) and any(kw in str(k) for kw in keywords):
+            return v
+    return None
+
+
+def load_shioaji_fundamentals(sym: str):
+    """從本機 data/shioaji-data/v1/tw/financials/json/<sym>.json 讀取完整歷史月營收與季/年財報。"""
+    fpath = os.path.join(SHIOAJI_FIN_DIR, f"{sym}.json")
+    if not os.path.exists(fpath):
+        return None
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            raw = json.load(f)
+    except Exception:
+        return None
+
+    # 1. 解析月營收 (list of dicts: period='2026-11', revenue_thousand_twd, mom_pct, yoy_pct)
+    monthly = []
+    rev_raw = raw.get("monthly_revenue")
+    if isinstance(rev_raw, list):
+        items = []
+        for item in rev_raw:
+            if not isinstance(item, dict):
+                continue
+            p = str(item.get("period") or "").strip().replace("/", "-")[:7]
+            val = _safe_float(item.get("revenue_thousand_twd"), None)
+            if len(p) == 7 and p[4] == "-" and val is not None:
+                items.append({
+                    "period": f"{p[:4]}/{p[5:7]}",
+                    "rev": round(val / 1000.0),  # 千元 -> 百萬元
+                    "mom": round(_safe_float(item.get("mom_pct"), 0.0), 1),
+                    "yoy": round(_safe_float(item.get("yoy_pct"), 0.0), 1),
+                })
+        items.sort(key=lambda x: x["period"], reverse=True)
+        monthly = items[:8]
+
+    # 2. 解析季度與年度財報（statements.income_quarter / statements.income_ytd）
+    quarterly = []
+    yearly = []
+    stmts = raw.get("statements")
+    if isinstance(stmts, dict) and isinstance(stmts.get("periods"), list):
+        periods = stmts["periods"]
+        iq = stmts.get("income_quarter") or {}
+        iy = stmts.get("income_ytd") or {}
+
+        q_eps_col = _find_col(iq, ["基本每股盈餘", "每股盈餘", "EPS"])
+        q_non_op_col = _find_col(iq, ["營業外收入及支出", "營業外損益"])
+        q_pre_tax_col = _find_col(iq, ["稅前淨利", "繼續營業單位稅前"])
+
+        y_eps_col = _find_col(iy, ["基本每股盈餘", "每股盈餘", "EPS"])
+        y_non_op_col = _find_col(iy, ["營業外收入及支出", "營業外損益"])
+        y_pre_tax_col = _find_col(iy, ["稅前淨利", "繼續營業單位稅前"])
+
+        q_map = {}
+        y_map = {}
+        for idx, p in enumerate(periods):
+            p_str = str(p).strip()
+            if len(p_str) != 6 or "Q" not in p_str:
+                continue
+            yr_str, q_idx = p_str[:4], int(p_str[-1])
+
+            q_eps = _safe_float(q_eps_col[idx], None) if q_eps_col and idx < len(q_eps_col) else None
+            c_eps = _safe_float(y_eps_col[idx], None) if y_eps_col and idx < len(y_eps_col) else None
+            if q_eps is None and c_eps is None:
+                continue
+            if q_eps is None:
+                q_eps = c_eps
+            if c_eps is None:
+                c_eps = q_eps
+
+            q_non_op = round(_safe_float(q_non_op_col[idx], 0.0) / 1000.0, 1) if q_non_op_col and idx < len(q_non_op_col) else 0.0
+            q_pre_tax = round(_safe_float(q_pre_tax_col[idx], 0.0) / 1000.0, 1) if q_pre_tax_col and idx < len(q_pre_tax_col) else 0.0
+            non_op_pct = round((q_non_op / abs(q_pre_tax)) * 100.0, 1) if q_pre_tax else 0.0
+
+            q_map[p_str] = {
+                "period": p_str,
+                "eps": round(q_eps, 2),
+                "cumEps": round(c_eps, 2),
+                "nonOp": q_non_op,
+                "nonOpPct": non_op_pct,
+            }
+
+            c_non_op = round(_safe_float(y_non_op_col[idx], 0.0) / 1000.0, 1) if y_non_op_col and idx < len(y_non_op_col) else q_non_op
+            c_pre_tax = round(_safe_float(y_pre_tax_col[idx], 0.0) / 1000.0, 1) if y_pre_tax_col and idx < len(y_pre_tax_col) else q_pre_tax
+            yr_pct = round((c_non_op / abs(c_pre_tax)) * 100.0, 1) if c_pre_tax else 0.0
+            if yr_str not in y_map or q_idx >= y_map[yr_str]["_maxQ"]:
+                y_map[yr_str] = {
+                    "_maxQ": q_idx,
+                    "period": yr_str,
+                    "eps": round(c_eps, 2),
+                    "nonOp": c_non_op,
+                    "nonOpPct": yr_pct,
+                }
+
+        if q_map:
+            latest_yr = int(max(k[:4] for k in q_map.keys()))
+            target_yrs = {str(latest_yr), str(latest_yr - 1)}
+            quarterly = [q_map[k] for k in sorted(q_map.keys(), reverse=True) if k[:4] in target_yrs]
+        for yk in sorted(y_map.keys(), reverse=True)[:5]:
+            yearly.append({k: v for k, v in y_map[yk].items() if k != "_maxQ"})
+
+    if not monthly and not quarterly:
+        return None
+    return {
+        "source": "Shioaji 公開財報",
+        "quarterly": quarterly,
+        "yearly": yearly,
+        "monthly": monthly,
+    }
+
+
 def fetch_all_market_fundamentals(all_tw_quotes: list) -> dict:
-    """用 4 個 TWSE/TPEx OpenAPI 一次抓齊全市場 ~1968 檔上市櫃最新季 EPS 與月營收（免逐檔打 FinMind）。"""
+    """整合 Shioaji 公開歷史財報庫與 TWSE/TPEx 最新一期 OpenAPI，產出全市場 ~1996 檔完整基本面。"""
     quote_map = {q["symbol"]: q for q in all_tw_quotes}
     fund_all = {}
 
     def ensure_entry(code, name="", market="上市"):
         if code not in fund_all:
             q = quote_map.get(code)
+            sh = load_shioaji_fundamentals(code)
             fund_all[code] = {
                 "symbol": code,
                 "name": name or (q["name"] if q else code),
                 "market": market,
                 "quote": q,
-                "quarterly": [],
-                "monthly": [],
+                "quarterly": sh["quarterly"] if sh else [],
+                "yearly": sh["yearly"] if sh else [],
+                "monthly": sh["monthly"] if sh else [],
             }
         return fund_all[code]
 
-    # 1. 上市 & 上櫃 月營收
+    # 1. 上市 & 上櫃 最新月營收（若比 Shioaji 更新則補在最前面）
     rev_sources = [
         ("上市", "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"),
         ("上櫃", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"),
@@ -74,17 +230,22 @@ def fetch_all_market_fundamentals(all_tw_quotes: list) -> dict:
                     code = str(row.get("公司代號", "")).strip()
                     if len(code) != 4 or not code.isdigit():
                         continue
-                    ym = str(row.get("資料年月", "")).strip()  # e.g. "11511"
+                    ym = str(row.get("資料年月", "")).strip()
                     period = f"{int(ym[:3]) + 1911}/{ym[3:5]}" if len(ym) == 5 and ym.isdigit() else ym
                     rev_bw = round(_safe_float(row.get("營業收入-當月營收")) / 1000.0)
                     mom = round(_safe_float(row.get("營業收入-上月比較增減(%)")), 1)
                     yoy = round(_safe_float(row.get("營業收入-去年同月增減(%)")), 1)
                     ent = ensure_entry(code, str(row.get("公司名稱", "")).strip(), mkt)
-                    ent["monthly"] = [{"period": period, "rev": rev_bw, "mom": mom, "yoy": yoy}]
+                    new_m = {"period": period, "rev": rev_bw, "mom": mom, "yoy": yoy}
+                    existing_periods = {m["period"] for m in ent["monthly"]}
+                    if period and period not in existing_periods:
+                        ent["monthly"] = ([new_m] + ent["monthly"])[:8]
+                    elif not ent["monthly"]:
+                        ent["monthly"] = [new_m]
         except Exception as e:
             print(f"  {mkt}月營收抓取失敗: {e}")
 
-    # 2. 上市 & 上櫃 最新季綜合損益表（累計 EPS、業外收支、稅前淨利）
+    # 2. 上市 & 上櫃 最新季綜合損益表（若比 Shioaji 更新則補在最前面）
     is_sources = [
         ("上市", "https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci", "公司代號", "公司名稱", "年度", "季別"),
         ("上櫃", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_ci", "SecuritiesCompanyCode", "CompanyName", "Year", "Season"),
@@ -107,14 +268,15 @@ def fetch_all_market_fundamentals(all_tw_quotes: list) -> dict:
                     pre_tax = round(_safe_float(row.get("稅前淨利（淨損）")) / 1000.0, 1)
                     non_op_pct = round((non_op / abs(pre_tax)) * 100.0, 1) if pre_tax else 0.0
                     ent = ensure_entry(code, str(row.get(k_name, "")).strip(), mkt)
-                    if period:
-                        ent["quarterly"] = [{
+                    if period and period not in {q["period"] for q in ent["quarterly"]}:
+                        new_q = {
                             "period": period,
                             "eps": cum_eps,
                             "cumEps": cum_eps,
                             "nonOp": non_op,
                             "nonOpPct": non_op_pct,
-                        }]
+                        }
+                        ent["quarterly"] = ([new_q] + ent["quarterly"])[:8]
         except Exception as e:
             print(f"  {mkt}損益表抓取失敗: {e}")
 
@@ -140,8 +302,10 @@ def main():
     with open(os.path.join(DOCS_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html)
 
-    # 2. 輸出預設清單與大盤籌碼
+    # 2. 輸出預設清單、大盤籌碼與同步 Shioaji 公開歷史財報庫
     write_json(os.path.join(API_DIR, "watchlist.json"), {"watchlist": server.DEFAULT_WATCHLIST})
+    print("[0/4] 同步 Sinotrade/shioaji-data 歷史財報庫...")
+    sync_shioaji_data()
     print("[1/4] 抓取大盤籌碼與維持率...")
     chips = server.fetch_tw_market_chips()
     write_json(os.path.join(API_DIR, "market-chips.json"), chips)
@@ -156,16 +320,21 @@ def main():
         for s in res.get("stocks", []):
             hit_symbols.add(s["symbol"])
 
-    # 4. 輸出所有自選股、台灣前50/前100大活躍股與創高股的個股 K 線與基本面 JSON
+    # 4. 輸出所有自選股、產業龍頭、成交量前100、成交金額前100與創高股的個股 K 線與基本面 JSON
     all_tw_quotes = server.fetch_all_tw_daily_quotes()
-    all_tw_quotes.sort(key=lambda x: x.get("volume", 0), reverse=True)
-    top_100_syms = [q["symbol"] for q in all_tw_quotes[:100]]
+    by_vol = sorted(all_tw_quotes, key=lambda x: x.get("volume", 0), reverse=True)
+    top_100_vol = [q["symbol"] for q in by_vol[:100]]
+    by_val = sorted(
+        all_tw_quotes, key=lambda x: x.get("volume", 0) * x.get("close", 0), reverse=True
+    )
+    top_100_val = [q["symbol"] for q in by_val[:100]]
 
     base_syms = (
         [w["symbol"] for w in server.DEFAULT_WATCHLIST]
         + EXTRA_STATIC_SYMBOLS
         + server.SCAN_POOL
-        + top_100_syms
+        + top_100_vol
+        + top_100_val
     )
     all_syms = list(dict.fromkeys(base_syms + sorted(hit_symbols)))
     print(f"[3/4] 匯出 {len(all_syms)} 檔個股靜態資料...")
@@ -175,32 +344,102 @@ def main():
     expected_date = server.get_expected_tw_date(14, 0)
     local_cache = server.load_cache()
 
-    def build_one(sym: str):
+    def get_existing_real_fund(sym: str):
         cached = local_cache.get(sym)
-        if cached and cached.get("updatedDate") == today_str:
+        if cached:
+            f = cached.get("fundamentals") or {}
+            if f.get("source") == "FinMind 真實財報" and (f.get("quarterly") or f.get("monthly")):
+                return f
+        existing_path = os.path.join(STOCK_API_DIR, f"{sym}.json")
+        if os.path.exists(existing_path):
+            try:
+                with open(existing_path, "r", encoding="utf-8") as ef:
+                    ed = json.load(ef)
+                f = ed.get("fundamentals") or {}
+                if f.get("source") == "FinMind 真實財報" and (f.get("quarterly") or f.get("monthly")):
+                    return f
+            except Exception:
+                pass
+        return None
+
+    # 階段 A：先併發抓取/確認 K 線（Yahoo/TWSE 不受 FinMind 限流影響）
+    daily_map = {}
+
+    def fetch_daily_one(sym: str):
+        cached = local_cache.get(sym)
+        if cached:
             bars = (cached.get("daily") or {}).get("bars", [])
             if len(bars) >= 300 and (server.is_us_symbol(sym) or bars[-1]["date"] >= expected_date):
-                return sym, cached
-
+                return sym, cached.get("daily")
         daily = server.fetch_yahoo_daily(sym) or server.generate_synthetic_daily(sym)
+        return sym, daily
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        futures = [ex.submit(fetch_daily_one, sym) for sym in all_syms]
+        for fut in as_completed(futures):
+            try:
+                sym, daily = fut.result()
+                daily_map[sym] = daily
+            except Exception as e:
+                print(f"  K線跳過: {e}")
+
+    # 階段 B：低併發抓取尚未快取的 FinMind 歷史基本面，避免撞到每小時限流
+    need_finmind = []
+    fund_map = {}
+    for sym in all_syms:
         if sym == "^TWII" or server.is_us_symbol(sym):
-            fund = {
+            fund_map[sym] = {
                 "source": "加權指數" if sym == "^TWII" else "美股暫無台股財報",
                 "quarterly": [],
                 "yearly": [],
                 "monthly": [],
             }
+            continue
+        existing_real = get_existing_real_fund(sym)
+        if existing_real:
+            fund_map[sym] = existing_real
         else:
-            fund = server.fetch_finmind_fundamentals(sym)
-            if fund is None:
-                fund = (
-                    {"source": "範例財報資料", **server.BUILTIN_FUNDAMENTALS[sym]}
-                    if sym in server.BUILTIN_FUNDAMENTALS
-                    else server.generate_synthetic_fundamentals(sym)
-                )
+            sh_fund = load_shioaji_fundamentals(sym)
+            if sh_fund and (sh_fund.get("quarterly") or sh_fund.get("monthly")):
+                fund_map[sym] = sh_fund
+            else:
+                need_finmind.append(sym)
+
+    print(f"  已有真實財報快取 {len(fund_map)} 檔，待向 FinMind 抓取 {len(need_finmind)} 檔...")
+
+    def fetch_fund_one(sym: str):
+        time.sleep(0.15)
+        return sym, server.fetch_finmind_fundamentals(sym)
+
+    real_count = sum(1 for f in fund_map.values() if f.get("source") == "FinMind 真實財報")
+    if need_finmind:
+        with ThreadPoolExecutor(max_workers=2) as ex:
+            futures = [ex.submit(fetch_fund_one, sym) for sym in need_finmind]
+            for idx, fut in enumerate(as_completed(futures), 1):
+                try:
+                    sym, fund = fut.result()
+                    if fund is not None and (fund.get("quarterly") or fund.get("monthly")):
+                        fund_map[sym] = fund
+                        real_count += 1
+                    else:
+                        fund_map[sym] = (
+                            {"source": "範例財報資料", **server.BUILTIN_FUNDAMENTALS[sym]}
+                            if sym in server.BUILTIN_FUNDAMENTALS
+                            else server.generate_synthetic_fundamentals(sym)
+                        )
+                    if idx % 50 == 0:
+                        print(f"  FinMind 進度 {idx}/{len(need_finmind)}（累計真實財報 {real_count} 檔）")
+                except Exception as e:
+                    print(f"  財報跳過: {e}")
+
+    for sym in all_syms:
+        daily = daily_map.get(sym)
+        if not daily:
+            continue
+        fund = fund_map.get(sym) or server.generate_synthetic_fundamentals(sym)
         bars = (daily or {}).get("bars", [])
         latest_dt = bars[-1]["date"] if bars else ""
-        return sym, {
+        bundle = {
             "symbol": sym,
             "updatedDate": today_str,
             "updatedAt": datetime.now().strftime("%Y/%m/%d %H:%M"),
@@ -210,17 +449,13 @@ def main():
             "daily": daily,
             "fundamentals": fund,
         }
+        write_json(os.path.join(STOCK_API_DIR, f"{sym}.json"), bundle)
+        local_cache[sym] = bundle
+        nm = (daily or {}).get("name") or server.get_chinese_stock_name(sym, sym)
+        stock_index[sym] = nm
 
-    with ThreadPoolExecutor(max_workers=10) as ex:
-        futures = [ex.submit(build_one, sym) for sym in all_syms]
-        for fut in as_completed(futures):
-            try:
-                sym, bundle = fut.result()
-                write_json(os.path.join(STOCK_API_DIR, f"{sym}.json"), bundle)
-                nm = (bundle.get("daily") or {}).get("name") or server.get_chinese_stock_name(sym, sym)
-                stock_index[sym] = nm
-            except Exception as e:
-                print(f"  跳過: {e}")
+    server.save_cache(local_cache)
+    print(f"  個股打包完成：共 {len(stock_index)} 檔（其中 FinMind 真實財報 {real_count} 檔）")
 
     # 5. 匯出全市場 ~1968 檔上市櫃基本面總表 (docs/api/fund_all.json)
     print("[4/5] 匯出全市場上市櫃基本面總表 (fund_all.json)...")
