@@ -1609,7 +1609,113 @@
       const sym = tr.dataset.sym;
       const nm = tr.dataset.name || sym;
       state.searchedMeta = { symbol: sym, name: nm };
-      await selectStock(sym, { keepRightView: true });
+      if (window.innerWidth <= 820) {
+        await selectStock(sym, { keepRightView: false });
+        setMobileTab("stock");
+      } else {
+        await selectStock(sym, { keepRightView: true });
+      }
+    });
+
+    // 手機版底部 4 分頁切換 & ⚙ 選項下拉選單
+    const setMobileTab = async (tab) => {
+      state.mobileTab = tab;
+      document.body.classList.remove("mobile-tab-stock", "mobile-tab-newhighs", "mobile-tab-chart", "mobile-tab-chips");
+      if (window.innerWidth <= 820) {
+        document.body.classList.add(`mobile-tab-${tab}`);
+      }
+      $("mobileBottomTabs").querySelectorAll(".m-tab").forEach((b) => {
+        b.classList.toggle("active", b.dataset.mtab === tab);
+      });
+
+      if (tab === "stock") {
+        if (!state.rightOpen) {
+          state.rightOpen = true;
+          applyPanelState();
+        }
+        setRightView("stock");
+        if (state.activeSymbol === "^TWII") {
+          const g = getActiveGroup();
+          await selectStock((g && g.stocks[0] && g.stocks[0].symbol) || "2330");
+        }
+      } else if (tab === "newhighs") {
+        if (!state.rightOpen) {
+          state.rightOpen = true;
+          applyPanelState();
+        }
+        setRightView("newhighs");
+        const years = $("newHighYearsSelect").value;
+        if (state.newHighCache[years]) {
+          renderNewHighResults(state.newHighCache[years], years);
+        } else if (!$("tbodyNewHighs").children.length) {
+          await runNewHighScan(false);
+        }
+      } else if (tab === "chips") {
+        if (!state.rightOpen) {
+          state.rightOpen = true;
+          applyPanelState();
+        }
+        setRightView("chips");
+        await Promise.all([selectStock("^TWII"), renderMarketChipsHistory()]);
+      } else if (tab === "chart") {
+        setTimeout(() => chart && chart.resize(), 60);
+      }
+    };
+    state.setMobileTab = setMobileTab;
+
+    $("mobileBottomTabs").addEventListener("click", (e) => {
+      const btn = e.target.closest(".m-tab");
+      if (!btn) return;
+      setMobileTab(btn.dataset.mtab);
+    });
+
+    // 手機版 ⚙ 選項 ▾ 下拉選單同步
+    $("btnMobileTools").addEventListener("click", (e) => {
+      e.stopPropagation();
+      $("mobileToolsMenu").classList.toggle("hidden");
+    });
+    $("mobileToolsMenu").addEventListener("click", (e) => e.stopPropagation());
+    document.addEventListener("click", () => {
+      $("mobileToolsMenu").classList.add("hidden");
+    });
+
+    $("mobilePeriodRow").addEventListener("click", (e) => {
+      const btn = e.target.closest(".period-btn");
+      if (!btn) return;
+      const targetDesktopBtn = $("periodGroup").querySelector(`[data-period="${btn.dataset.period}"]`);
+      if (targetDesktopBtn) targetDesktopBtn.click();
+      // 同步手機按鈕文字與樣式
+      $("mobilePeriodRow").querySelectorAll(".period-btn").forEach((mb) => {
+        const db = $("periodGroup").querySelector(`[data-period="${mb.dataset.period}"]`);
+        if (db) {
+          mb.className = db.className;
+          mb.textContent = db.textContent;
+        }
+      });
+    });
+
+    $("mobileRangeSelect").addEventListener("change", (e) => {
+      $("rangeSelect").value = e.target.value;
+      $("rangeSelect").dispatchEvent(new Event("change"));
+    });
+
+    $("mobileMaGrid").querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const dcb = $("maDropdownMenu").querySelector(`input[value="${cb.value}"]`);
+        if (dcb) {
+          dcb.checked = cb.checked;
+          dcb.dispatchEvent(new Event("change"));
+        }
+      });
+    });
+
+    $("btnMobileRefresh").addEventListener("click", () => {
+      $("mobileToolsMenu").classList.add("hidden");
+      $("btnRefresh").click();
+    });
+    $("btnMobileExport").addEventListener("click", () => {
+      $("mobileToolsMenu").classList.add("hidden");
+      $("btnExportPng").click();
     });
 
     // 拖拉調整 K 線與成交量高度比例
@@ -1673,6 +1779,9 @@
     }
     state.todayBarOpen = localStorage.getItem("tw_stock_desk_today_bar") === "1";
     applyPanelState();
+    if (isMobile && state.setMobileTab) {
+      document.body.classList.add("mobile-tab-stock");
+    }
 
     // Load Multi-Group Watchlist (or migrate legacy)
     try {

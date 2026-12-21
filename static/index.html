@@ -25,6 +25,46 @@
           <button class="btn-outline" id="btnSearchStock">搜尋</button>
         </div>
 
+        <!-- Mobile-only compact options dropdown -->
+        <div class="mobile-tools-wrap" id="mobileToolsWrap">
+          <button class="btn-outline" id="btnMobileTools">⚙ 選項 ▾</button>
+          <div class="mobile-tools-menu hidden" id="mobileToolsMenu">
+            <div class="mt-section">
+              <div class="mt-label">K線週期（再點一次切換還原）</div>
+              <div class="mt-row" id="mobilePeriodRow">
+                <button class="period-btn active" data-period="day">日K</button>
+                <button class="period-btn" data-period="week">週K</button>
+                <button class="period-btn" data-period="month">月K</button>
+              </div>
+            </div>
+            <div class="mt-section">
+              <div class="mt-label">日期區間</div>
+              <select id="mobileRangeSelect" class="select-ctrl" style="width:100%">
+                <option value="3m">近 3 個月</option>
+                <option value="4m" selected>近 4 個月</option>
+                <option value="6m">近 6 個月</option>
+                <option value="1y">近 1 年</option>
+                <option value="all">全部資料</option>
+              </select>
+            </div>
+            <div class="mt-section">
+              <div class="mt-label">均線 MA（複選）</div>
+              <div class="mt-ma-grid" id="mobileMaGrid">
+                <label class="ma-opt"><input type="checkbox" value="5" /> <span>5MA</span></label>
+                <label class="ma-opt"><input type="checkbox" value="10" /> <span>10MA</span></label>
+                <label class="ma-opt"><input type="checkbox" value="20" /> <span>20MA</span></label>
+                <label class="ma-opt"><input type="checkbox" value="60" checked /> <span>60MA</span></label>
+                <label class="ma-opt"><input type="checkbox" value="120" /> <span>120MA</span></label>
+                <label class="ma-opt"><input type="checkbox" value="240" /> <span>240MA</span></label>
+              </div>
+            </div>
+            <div class="mt-section mt-actions">
+              <button class="btn-primary" id="btnMobileRefresh" style="flex:1">↻ 更新盤後</button>
+              <button class="btn-outline" id="btnMobileExport" style="flex:1">⬇ 匯出圖卡</button>
+            </div>
+          </div>
+        </div>
+
         <div class="period-group" id="periodGroup" title="切換日線 / 週線 / 月線">
           <button class="period-btn active" data-period="day">日K</button>
           <button class="period-btn" data-period="week">週K</button>
@@ -311,6 +351,26 @@
       </div>
     </div>
   </div>
+
+  <!-- Mobile Bottom Navigation Bar (<= 820px) -->
+  <nav class="mobile-bottom-tabs" id="mobileBottomTabs">
+    <button class="m-tab active" data-mtab="stock">
+      <span class="m-tab-icon">📊</span>
+      <span>基本面</span>
+    </button>
+    <button class="m-tab" data-mtab="newhighs">
+      <span class="m-tab-icon">🚀</span>
+      <span>創高排行</span>
+    </button>
+    <button class="m-tab" data-mtab="chart">
+      <span class="m-tab-icon">📈</span>
+      <span>K線圖</span>
+    </button>
+    <button class="m-tab" data-mtab="chips">
+      <span class="m-tab-icon">🏛</span>
+      <span>大盤籌碼</span>
+    </button>
+  </nav>
 
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer"></div>
