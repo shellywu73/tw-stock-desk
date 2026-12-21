@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>台股日週月K線與基本面盤後看盤室</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/html2canvas@1.4.1/dist/html2canvas.min.js"></script>
+</head>
+<body>
+  <div class="page-shell">
+    <!-- Top Control Bar -->
+    <header class="control-bar">
+      <div class="control-left">
+        <button class="btn-outline btn-toggle-panel" id="btnToggleLeft" title="展開／收合左側自選股清單">
+          ☰ 自選股
+        </button>
+        <span class="app-brand">台股盤後分析</span>
+
+        <div class="search-box" title="搜尋並檢視任一台股或美股（不會自動加入自選清單）">
+          <input type="text" id="inputSearchCode" placeholder="🔍 台股/美股 (如 2603, NVDA)" maxlength="10" />
+          <button class="btn-outline" id="btnSearchStock">搜尋</button>
+        </div>
+
+        <div class="period-group" id="periodGroup" title="切換日線 / 週線 / 月線">
+          <button class="period-btn active" data-period="day">日K</button>
+          <button class="period-btn" data-period="week">週K</button>
+          <button class="period-btn" data-period="month">月K</button>
+        </div>
+
+        <select id="rangeSelect" class="select-ctrl" title="快速選擇日期區間">
+          <option value="3m">近 3 個月</option>
+          <option value="4m" selected>近 4 個月</option>
+          <option value="6m">近 6 個月</option>
+          <option value="1y">近 1 年</option>
+          <option value="all">全部資料</option>
+          <option value="custom">自訂區間</option>
+        </select>
+
+        <div class="date-range-inputs" title="自訂開始與結束日期">
+          <input type="date" id="dateStart" class="date-input" />
+          <span class="date-sep">~</span>
+          <input type="date" id="dateEnd" class="date-input" />
+        </div>
+
+        <div class="ma-dropdown" id="maDropdown">
+          <button class="btn-outline ma-drop-btn" id="maDropdownBtn" title="選擇多條均線 (可複選)">
+            均線 MA (1) ▾
+          </button>
+          <div class="ma-drop-menu hidden" id="maDropdownMenu">
+            <label class="ma-opt"><input type="checkbox" value="5" /> <span>5MA (週線)</span></label>
+            <label class="ma-opt"><input type="checkbox" value="10" /> <span>10MA (雙週)</span></label>
+            <label class="ma-opt"><input type="checkbox" value="20" /> <span>20MA (月線)</span></label>
+            <label class="ma-opt"><input type="checkbox" value="60" checked /> <span>60MA (季線)</span></label>
+            <label class="ma-opt"><input type="checkbox" value="120" /> <span>120MA (半年)</span></label>
+            <label class="ma-opt"><input type="checkbox" value="240" /> <span>240MA (年線)</span></label>
+          </div>
+        </div>
+      </div>
+
+      <div class="control-actions">
+        <button class="btn-outline" id="btnToggleNewHighs" title="掃描當日創 X 年新高的股票">
+          🚀 創高掃描
+        </button>
+        <button class="btn-outline" id="btnToggleChips" title="顯示／隱藏大盤三大法人與融資融券籌碼">
+          📊 大盤籌碼
+        </button>
+        <button class="btn-primary" id="btnRefresh" title="抓取最新盤後日K與月營收">
+          ↻ 更新盤後資料
+        </button>
+        <button class="btn-outline" id="btnExportPng" title="匯出K線圖卡">
+          ⬇ 匯出圖卡
+        </button>
+        <button class="btn-outline btn-toggle-panel" id="btnToggleRight" title="展開／收合右側基本面">
+          基本面 ▸
+        </button>
+      </div>
+    </header>
+
+    <!-- 3-Column Analytical Workspace -->
+    <main class="report-sheet" id="reportSheet">
+      <!-- Left: Collapsible Multi-Group Watchlist Sidebar -->
+      <aside class="left-sidebar" id="leftSidebar">
+        <div class="sidebar-top">
+          <span class="sidebar-title">自選股清單</span>
+          <div class="sidebar-top-btns">
+            <button class="icon-btn" id="btnNewGroup" title="新增自選清單群組">+ 新清單</button>
+            <button class="icon-btn" id="btnCollapseLeft" title="收合左側清單">◂</button>
+          </div>
+        </div>
+
+        <!-- Custom Watchlist Groups -->
+        <div class="group-bar">
+          <select id="groupSelect" class="group-select" title="切換自選股清單"></select>
+          <button class="icon-btn" id="btnRenameGroup" title="重新命名此清單">✎</button>
+          <button class="icon-btn icon-btn-del" id="btnDeleteGroup" title="刪除此清單">✕</button>
+        </div>
+
+        <!-- Add Stock into Active Group -->
+        <div class="sidebar-add">
+          <input type="text" id="inputAddCode" placeholder="台股/美股 (如 NVDA)" maxlength="10" />
+          <input type="text" id="inputAddName" placeholder="名稱 (選填)" maxlength="12" />
+          <button class="btn-add-sm" id="btnAddStock" title="加入目前清單">+</button>
+        </div>
+
+        <!-- Stocks in Active Group -->
+        <div class="stock-list" id="stockList"></div>
+
+        <div class="sidebar-bottom">
+          <button class="btn-link" id="btnResetGroups">恢復預設清單</button>
+        </div>
+      </aside>
+
+      <!-- Draggable Resizer for Left Watchlist Sidebar -->
+      <div class="resizer resizer-left" id="leftResizer" title="左右拖曳調整自選清單寬度"></div>
+
+      <!-- Center: ECharts K-line & Volume -->
+      <section class="chart-pane">
+        <div class="chart-top-meta">
+          <div class="heading-left">
+            <div class="stock-heading" id="stockHeading">新產 ( 2850 ) 日K線</div>
+            <span class="stale-badge hidden" id="staleBadge">⚠ 尚未更新至最新</span>
+            <button class="btn-add-current hidden" id="btnAddCurrentToGroup" title="將目前查詢的股票加入左側自選清單">
+              + 加入目前清單
+            </button>
+          </div>
+          <div class="heading-right">
+            <button class="icon-btn" id="btnToggleTodayBar" title="展開／收合今日開高低收與漲跌幅">📊 今日數據</button>
+            <div class="date-range-label" id="dateRangeLabel">-- ~ --</div>
+            <button class="icon-btn" id="btnJumpLatest" title="保持目前區間天數，直接跳到最新日期">⏭ 最新</button>
+          </div>
+        </div>
+        <!-- Collapsible Today OHLCV + Change% Bar -->
+        <div class="today-quote-bar hidden" id="todayQuoteBar"></div>
+        <!-- Dynamic MA Readout Strip (updates on crosshair hover) -->
+        <div class="ma-readout-bar" id="maReadoutBar"></div>
+        <div class="chart-canvas-wrap" id="chartCanvasWrap">
+          <div id="klineChart" class="kline-chart"></div>
+          <div class="kv-resizer" id="klineVolResizer" title="上下拖拉調整 K 線與成交量高度比例"></div>
+        </div>
+      </section>
+
+      <!-- Draggable Resizer for Right Fundamentals Panel -->
+      <div class="resizer" id="rightResizer" title="左右拖曳調整基本面寬度"></div>
+
+      <!-- Right: Collapsible Fundamental / Market Chips Panel -->
+      <aside class="fundamentals-pane" id="rightSidebar">
+        <div class="fund-header">
+          <div class="fund-header-left">
+            <span class="fund-title" id="rightPanelTitle">基本面數據</span>
+            <button class="icon-btn hidden" id="btnCopyNewHighs" title="截圖複製創新高清單到剪貼簿">📋 複製</button>
+            <button class="icon-btn hidden" id="btnDownloadNewHighs" title="下載創新高清單圖卡">⬇ 下載</button>
+          </div>
+          <button class="icon-btn" id="btnCollapseRight" title="收合右側面板">收合 ▸</button>
+        </div>
+
+        <!-- Individual Stock Fundamentals View -->
+        <div id="stockFundView" class="fund-view-stack">
+          <!-- Quarterly EPS -->
+          <div class="fund-block fund-table-scroll">
+            <table class="fund-table">
+              <thead>
+                <tr>
+                  <th>季別</th>
+                  <th class="num">EPS(元)</th>
+                  <th class="num" title="當年度第1季至該季之累積EPS">累積EPS</th>
+                  <th class="num">業外收支(百萬)</th>
+                  <th class="num" title="業外收支 ÷ |稅前淨利| × 100%">業外佔稅前比%</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyQuarterly"></tbody>
+            </table>
+          </div>
+
+          <!-- Yearly EPS -->
+          <div class="fund-block fund-table-scroll">
+            <table class="fund-table">
+              <thead>
+                <tr>
+                  <th>年度</th>
+                  <th class="num">EPS(元)</th>
+                  <th class="num">業外收支(百萬)</th>
+                  <th class="num" title="業外收支 ÷ |稅前淨利| × 100%">業外佔稅前比%</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyYearly"></tbody>
+            </table>
+          </div>
+
+          <!-- Monthly Revenue -->
+          <div class="fund-block">
+            <table class="fund-table">
+              <thead>
+                <tr>
+                  <th>月份</th>
+                  <th class="num">營收(百萬)</th>
+                  <th class="num">MoM</th>
+                  <th class="num">YoY</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyMonthly"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Market Chips History View (大盤籌碼模式) -->
+        <div id="marketChipsView" class="fund-view-stack chips-mode-stack hidden">
+          <div class="chips-toolbar">
+            <select id="chipsRangeSelect" class="select-ctrl" title="選擇大盤籌碼顯示區間">
+              <option value="22">近 1 個月</option>
+              <option value="65" selected>近 3 個月</option>
+              <option value="999">全部 (近半年)</option>
+            </select>
+            <span class="chips-hint">移至日期列可連動左圖</span>
+          </div>
+
+          <div class="chips-section" id="chipsInstBox" style="height: 230px;">
+            <div class="chips-sub-title">三大法人買賣超 (億元)</div>
+            <div class="chips-scroll-box">
+              <table class="fund-table">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    <th class="num">外資</th>
+                    <th class="num">投信</th>
+                    <th class="num">自營商</th>
+                    <th class="num">合計</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyChipsInst"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="h-resizer" id="chipsMidResizer" title="上下拖拉調整兩表高度"></div>
+
+          <div class="chips-section" id="chipsMarginBox">
+            <div class="chips-sub-title">信用交易＆維持率 (不含ETF)</div>
+            <div class="chips-scroll-box">
+              <table class="fund-table">
+                <thead>
+                  <tr>
+                    <th>日期</th>
+                    <th class="num">融資增減(億)</th>
+                    <th class="num">融券增減(張)</th>
+                    <th class="num">維持率(不含ETF)</th>
+                  </tr>
+                </thead>
+                <tbody id="tbodyChipsMargin"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- New Highs Scanner View (創 X 年新高排行) -->
+        <div id="newHighsView" class="fund-view-stack chips-mode-stack hidden">
+          <div class="chips-toolbar">
+            <select id="newHighYearsSelect" class="select-ctrl" title="選擇創新高年數">
+              <option value="0.5">創半年新高</option>
+              <option value="1" selected>創 1 年新高</option>
+              <option value="2">創 2 年新高</option>
+              <option value="3">創 3 年新高</option>
+              <option value="5">創 5 年新高</option>
+            </select>
+            <button class="btn-primary" id="btnRunNewHighScan" style="padding:4px 10px;">🔍 開始掃描</button>
+          </div>
+          <div class="chips-hint" id="newHighSummary">點擊「開始掃描」篩選當日創高強勢股</div>
+          <div class="stale-banner hidden" id="newHighStaleBanner"></div>
+          <div class="chips-scroll-box" style="flex:1;">
+            <table class="fund-table">
+              <thead>
+                <tr>
+                  <th>代碼</th>
+                  <th>名稱</th>
+                  <th class="num">收盤</th>
+                  <th class="num">漲跌%</th>
+                  <th class="num" title="最新已公告單季 EPS">單季EPS</th>
+                  <th class="num">總量(張)</th>
+                </tr>
+              </thead>
+              <tbody id="tbodyNewHighs"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="fund-footer">
+          <span id="dataSourceInfo">資料來源：--</span>
+          <span id="updatedAtInfo">更新：--</span>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Create / Rename Group Modal -->
+  <div class="modal-backdrop hidden" id="groupModal">
+    <div class="modal-card" style="width: 360px;">
+      <div class="modal-head">
+        <h3 id="groupModalTitle">新增自選清單</h3>
+        <button class="modal-close" id="btnCloseGroupModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="form-label" style="font-size:12px;color:var(--text-sub)">清單名稱</label>
+        <input type="text" id="inputGroupName" class="modal-input" placeholder="例如：高股息存股、AI 概念" maxlength="16" />
+      </div>
+      <div class="modal-foot">
+        <button class="btn-outline" id="btnCancelGroupModal">取消</button>
+        <button class="btn-primary" id="btnConfirmGroupModal">確定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div class="toast-container" id="toastContainer"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

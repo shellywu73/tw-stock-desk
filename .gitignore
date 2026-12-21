@@ -1,0 +1,6 @@
+# 本機快取與暫存檔案（不需上傳至 GitHub）
+data/
+__pycache__/
+*.pyc
+.DS_Store
+.env
