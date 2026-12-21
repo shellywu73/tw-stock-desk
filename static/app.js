@@ -1476,9 +1476,13 @@
 
       $("newHighSummary").textContent = `${data.date} 掃描 ${data.scannedCount} 檔 (上市櫃共 ${data.marketTotal || data.scannedCount} 檔)，共 ${stocks.length} 檔創 ${years} 年新高 (量少 ${lowVol.length} 檔)`;
 
+      const staleStocks = stocks.filter((s) => s.date && data.expectedDate && s.date < data.expectedDate);
       const staleBanner = $("newHighStaleBanner");
       if (data.isStale) {
-        staleBanner.textContent = `⚠ 資料尚未完全更新至 ${data.expectedDate}（目前最新為 ${data.date}，有 ${data.staleCount || 0} 檔為舊資料），請稍後再按「開始掃描」！`;
+        const staleNamesText = staleStocks.length
+          ? `：${staleStocks.map((s) => `${s.symbol} ${s.name}(${s.date.slice(5)})`).join("、")}`
+          : "";
+        staleBanner.textContent = `⚠ 資料尚未完全更新至 ${data.expectedDate}（目前最新為 ${data.date}，有 ${data.staleCount || staleStocks.length} 檔為舊資料${staleNamesText}），請稍後再按「開始掃描」！`;
         staleBanner.classList.remove("hidden");
       } else {
         staleBanner.classList.add("hidden");
@@ -1487,6 +1491,8 @@
       const renderRow = (s, isLow) => {
         const mktShort = s.market === "上櫃" ? "櫃" : "市";
         const mktCls = s.market === "上櫃" ? "mkt-tag-tpex" : "mkt-tag-twse";
+        const isRowStale = Boolean(s.date && data.expectedDate && s.date < data.expectedDate);
+        const staleTag = isRowStale ? `<span class="low-vol-badge" style="background:#fee2e2;color:#b91c1c;border-color:#fca5a5" title="該檔資料日期為 ${s.date}">舊${s.date.slice(5)}</span>` : "";
         const epsHtml =
           s.latestEps !== null && s.latestEps !== undefined
             ? `<td class="num ${colorClass(s.latestEps)}" title="${s.epsPeriod || ""}">${fmtNum(s.latestEps, 2)}</td>`
@@ -1494,7 +1500,7 @@
         return `
           <tr class="${isLow ? "low-vol-row" : ""}" data-sym="${s.symbol}" data-name="${s.name}" title="點擊於左圖檢視 ${s.symbol} ${s.name}">
             <td><strong>${s.symbol}</strong></td>
-            <td>${s.name}<span class="mkt-tag-sm ${mktCls}">${mktShort}</span></td>
+            <td>${s.name}<span class="mkt-tag-sm ${mktCls}">${mktShort}</span>${staleTag}</td>
             <td class="num">${s.close}</td>
             <td class="num ${colorClass(s.changePct)}">${formatSigned(s.changePct, 2)}%</td>
             ${epsHtml}
