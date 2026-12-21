@@ -5,6 +5,7 @@ GitHub Pages 靜態網頁打包腳本
 不影響本機 server.py 與 static/ 之運作。
 """
 
+import csv
 import json
 import os
 import shutil
@@ -61,6 +62,112 @@ def _safe_float(val, default=0.0):
 
 SHIOAJI_DIR = os.path.join(BASE_DIR, "data", "shioaji-data")
 SHIOAJI_FIN_DIR = os.path.join(SHIOAJI_DIR, "v1", "tw", "financials", "json")
+TW_STOCKER_DIR = os.path.join(BASE_DIR, "data", "tw_stocker")
+TW_STOCKER_DATA_DIR = os.path.join(TW_STOCKER_DIR, "data")
+
+
+def sync_tw_stocker() -> bool:
+    """從 GitHub 同步 voidful/tw_stocker（台股歷史 OHLCV CSV），存於 data/tw_stocker（已列入 .gitignore）。"""
+    os.makedirs(os.path.dirname(TW_STOCKER_DIR), exist_ok=True)
+    try:
+        if os.path.isdir(os.path.join(TW_STOCKER_DIR, ".git")):
+            subprocess.run(
+                ["git", "-C", TW_STOCKER_DIR, "pull", "--ff-only"],
+                check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=45,
+            )
+        else:
+            subprocess.run(
+                ["git", "clone", "--depth", "1", "https://github.com/voidful/tw_stocker.git", TW_STOCKER_DIR],
+                check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
+            )
+        return os.path.isdir(TW_STOCKER_DATA_DIR)
+    except Exception as e:
+        print(f"  tw_stocker 同步失敗（將退回 Yahoo Finance）: {e}")
+        return os.path.isdir(TW_STOCKER_DATA_DIR)
+
+
+def load_tw_stocker_daily(sym: str, quote: dict = None):
+    """從本機 data/tw_stocker/data/<sym>[.TW|.TWO].csv 讀取近 3 年日 K 線，並補上最新盤後報價。"""
+    if not os.path.isdir(TW_STOCKER_DATA_DIR):
+        return None
+    candidates = [
+        os.path.join(TW_STOCKER_DATA_DIR, f"{sym}.csv"),
+        os.path.join(TW_STOCKER_DATA_DIR, f"{sym}.TW.csv"),
+        os.path.join(TW_STOCKER_DATA_DIR, f"{sym}.TWO.csv"),
+    ]
+    fpath = next((p for p in candidates if os.path.exists(p)), None)
+    if not fpath:
+        return None
+    bars = []
+    try:
+        with open(fpath, "r", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                dt = str(row.get("Date") or row.get("date") or "").strip()[:10].replace("-", "/")
+                o = _safe_float(row.get("Open") or row.get("open"), None)
+                h = _safe_float(row.get("High") or row.get("high"), None)
+                l = _safe_float(row.get("Low") or row.get("low"), None)
+                c = _safe_float(row.get("Close") or row.get("close"), None)
+                v = _safe_float(row.get("Volume") or row.get("volume"), 0.0)
+                ac = _safe_float(row.get("Adj Close") or row.get("adj_close") or row.get("Adj_Close"), c)
+                if not dt or o is None or h is None or l is None or c is None or c <= 0:
+                    continue
+                ratio = (ac / c) if (ac is not None and c) else 1.0
+                vol_lots = int(round(v / 1000.0)) if v > 50000 else int(round(v))
+                bars.append({
+                    "date": dt,
+                    "open": round(o, 2),
+                    "high": round(h, 2),
+                    "low": round(l, 2),
+                    "close": round(c, 2),
+                    "ao": round(o * ratio, 2),
+                    "ah": round(h * ratio, 2),
+                    "al": round(l * ratio, 2),
+                    "ac": round(ac if ac is not None else c, 2),
+                    "volume": vol_lots,
+                })
+    except Exception:
+        return None
+
+    bars.sort(key=lambda b: b["date"])
+    bars = bars[-750:]
+    if len(bars) < 60:
+        return None
+
+    # 若證交所/櫃買最新報價日期比 CSV 新，直接補上最新一根 K 棒
+    if quote and quote.get("date") and quote.get("close"):
+        q_dt = str(quote["date"]).strip()
+        if q_dt > bars[-1]["date"]:
+            qo = float(quote.get("open") or quote["close"])
+            qh = float(quote.get("high") or quote["close"])
+            ql = float(quote.get("low") or quote["close"])
+            qc = float(quote["close"])
+            qv = int(quote.get("volume") or 0)
+            bars.append({
+                "date": q_dt,
+                "open": round(qo, 2),
+                "high": round(qh, 2),
+                "low": round(ql, 2),
+                "close": round(qc, 2),
+                "ao": round(qo, 2),
+                "ah": round(qh, 2),
+                "al": round(ql, 2),
+                "ac": round(qc, 2),
+                "volume": qv,
+            })
+        elif q_dt == bars[-1]["date"]:
+            # 確保最後一天成交量(張)與證交所/櫃買一致
+            if quote.get("volume"):
+                bars[-1]["volume"] = int(quote["volume"])
+
+    nm = server.get_chinese_stock_name(sym, sym)
+    return {
+        "symbol": sym,
+        "name": nm,
+        "period": "day",
+        "source": "tw_stocker + 證交所盤後",
+        "bars": bars,
+    }
 
 
 def sync_shioaji_data() -> bool:
@@ -302,10 +409,11 @@ def main():
     with open(os.path.join(DOCS_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html)
 
-    # 2. 輸出預設清單、大盤籌碼與同步 Shioaji 公開歷史財報庫
+    # 2. 輸出預設清單、大盤籌碼與同步 Shioaji 公開歷史財報庫 / tw_stocker 歷史 K 線庫
     write_json(os.path.join(API_DIR, "watchlist.json"), {"watchlist": server.DEFAULT_WATCHLIST})
-    print("[0/4] 同步 Sinotrade/shioaji-data 歷史財報庫...")
+    print("[0/4] 同步 Sinotrade/shioaji-data 與 voidful/tw_stocker...")
     sync_shioaji_data()
+    sync_tw_stocker()
     print("[1/4] 抓取大盤籌碼與維持率...")
     chips = server.fetch_tw_market_chips()
     write_json(os.path.join(API_DIR, "market-chips.json"), chips)
@@ -320,14 +428,16 @@ def main():
         for s in res.get("stocks", []):
             hit_symbols.add(s["symbol"])
 
-    # 4. 輸出所有自選股、產業龍頭、成交量前100、成交金額前100與創高股的個股 K 線與基本面 JSON
+    # 4. 輸出所有自選股、產業龍頭、總成交量 >= 500 張個股與創高股的個股 K 線與基本面 JSON
     all_tw_quotes = server.fetch_all_tw_daily_quotes()
+    quote_map = {q["symbol"]: q for q in all_tw_quotes}
     by_vol = sorted(all_tw_quotes, key=lambda x: x.get("volume", 0), reverse=True)
     top_100_vol = [q["symbol"] for q in by_vol[:100]]
     by_val = sorted(
         all_tw_quotes, key=lambda x: x.get("volume", 0) * x.get("close", 0), reverse=True
     )
     top_100_val = [q["symbol"] for q in by_val[:100]]
+    active_500_syms = [q["symbol"] for q in all_tw_quotes if (q.get("volume") or 0) >= 500]
 
     base_syms = (
         [w["symbol"] for w in server.DEFAULT_WATCHLIST]
@@ -335,9 +445,10 @@ def main():
         + server.SCAN_POOL
         + top_100_vol
         + top_100_val
+        + active_500_syms
     )
     all_syms = list(dict.fromkeys(base_syms + sorted(hit_symbols)))
-    print(f"[3/4] 匯出 {len(all_syms)} 檔個股靜態資料...")
+    print(f"[3/4] 匯出 {len(all_syms)} 檔個股靜態資料（含成交量 >= 500 張 {len(active_500_syms)} 檔）...")
 
     stock_index = {}
     today_str = datetime.now().strftime("%Y-%m-%d")
@@ -362,7 +473,7 @@ def main():
                 pass
         return None
 
-    # 階段 A：先併發抓取/確認 K 線（Yahoo/TWSE 不受 FinMind 限流影響）
+    # 階段 A：先從快取或 tw_stocker 本地 CSV 讀取 K 線，缺失者再併發抓 Yahoo
     daily_map = {}
 
     def fetch_daily_one(sym: str):
@@ -371,7 +482,11 @@ def main():
             bars = (cached.get("daily") or {}).get("bars", [])
             if len(bars) >= 300 and (server.is_us_symbol(sym) or bars[-1]["date"] >= expected_date):
                 return sym, cached.get("daily")
-        daily = server.fetch_yahoo_daily(sym) or server.generate_synthetic_daily(sym)
+        if sym != "^TWII" and not server.is_us_symbol(sym):
+            stocker_daily = load_tw_stocker_daily(sym, quote_map.get(sym))
+            if stocker_daily and stocker_daily["bars"][-1]["date"] >= expected_date:
+                return sym, stocker_daily
+        daily = server.fetch_yahoo_daily(sym) or load_tw_stocker_daily(sym, quote_map.get(sym)) or server.generate_synthetic_daily(sym)
         return sym, daily
 
     with ThreadPoolExecutor(max_workers=8) as ex:
