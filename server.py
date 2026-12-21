@@ -201,9 +201,43 @@ def get_chinese_stock_name(symbol: str, fallback_name: str = "") -> str:
     return fallback_name or symbol
 
 
+def resolve_tw_name_to_symbol(query: str) -> str:
+    """依中文名稱（精確或關鍵字）反查台股代號，查不到回傳空字串。"""
+    q = query.strip()
+    if not q:
+        return ""
+    if not STOCK_NAMES_CACHE:
+        get_chinese_stock_name("2330", "台積電")
+    # 1. 優先精確比對（4碼普通股優先）
+    exact_matches = [sid for sid, nm in STOCK_NAMES_CACHE.items() if nm == q]
+    if exact_matches:
+        exact_matches.sort(key=lambda s: (0 if (len(s) == 4 and s.isdigit()) else 1, len(s), s))
+        return exact_matches[0]
+    # 2. 次之部分包含比對（開頭符合 > 一般包含，4碼普通股優先）
+    partial_matches = [sid for sid, nm in STOCK_NAMES_CACHE.items() if q in nm]
+    if partial_matches:
+        partial_matches.sort(
+            key=lambda s: (
+                0 if STOCK_NAMES_CACHE[s].startswith(q) else 1,
+                0 if (len(s) == 4 and s.isdigit()) else 1,
+                len(STOCK_NAMES_CACHE[s]),
+                s,
+            )
+        )
+        return partial_matches[0]
+    return ""
+
+
 def validate_tw_stock(symbol: str) -> dict:
-    """驗證台股或美股代碼是否存在（台股 4~6 碼查詢 .TW/.TWO；美股英文代碼直接查詢 Yahoo）。"""
-    sym = symbol.strip().upper()
+    """驗證台股或美股代碼是否存在（支援輸入中文股名反查；台股 4~6 碼查詢 .TW/.TWO；美股英文代碼直接查詢 Yahoo）。"""
+    raw_q = symbol.strip()
+    sym = raw_q.upper()
+    if any("\u4e00" <= ch <= "\u9fff" for ch in raw_q):
+        resolved = resolve_tw_name_to_symbol(raw_q)
+        if not resolved:
+            return {"valid": False, "symbol": raw_q, "error": f"查無「{raw_q}」對應的台股代號"}
+        sym = resolved
+
     if is_us_symbol(sym):
         if len(sym) > 8 or not all(ch.isalnum() or ch in ".-" for ch in sym):
             return {"valid": False, "symbol": sym, "error": f"美股代碼格式不正確（如 NVDA、AAPL、TSLA）"}

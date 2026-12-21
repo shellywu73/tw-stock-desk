@@ -87,6 +87,12 @@
         if (syms[code]) {
           return { valid: true, symbol: code, name: syms[code] };
         }
+        // 支援中文名稱反查（精確優先，其次包含）
+        const entries = Object.entries(syms);
+        const exact = entries.find(([, nm]) => nm === code);
+        if (exact) return { valid: true, symbol: exact[0], name: exact[1] };
+        const partial = entries.find(([, nm]) => nm && nm.includes(code));
+        if (partial) return { valid: true, symbol: partial[0], name: partial[1] };
         return { valid: false, symbol: code, error: `靜態版未收錄「${code}」（僅收錄預設自選與創高股）` };
       } catch (_) {
         return { valid: false, symbol: code, error: "無法讀取靜態清單" };
