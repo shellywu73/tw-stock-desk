@@ -240,6 +240,46 @@ def validate_tw_stock(symbol: str) -> dict:
     return {"valid": False, "symbol": sym, "error": f"查無此股票代碼「{sym}」，請確認後再試"}
 
 
+def fetch_twse_taiex_current_month():
+    """向台灣證交所抓取本月加權指數開高低收，補齊 Yahoo ^TWII 可能延遲的當日 K 棒。"""
+    url = "https://www.twse.com.tw/rwd/zh/TAIEX/MI_5MINS_HIST?response=json"
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if data.get("stat") != "OK":
+                return []
+            bars = []
+            for row in data.get("data", []):
+                parts = str(row[0]).strip().split("/")
+                if len(parts) != 3:
+                    continue
+                ad_y = int(parts[0]) + 1911
+                dt_str = f"{ad_y}/{int(parts[1]):02d}/{int(parts[2]):02d}"
+                try:
+                    o = round(float(str(row[1]).replace(",", "")), 2)
+                    h = round(float(str(row[2]).replace(",", "")), 2)
+                    l = round(float(str(row[3]).replace(",", "")), 2)
+                    c = round(float(str(row[4]).replace(",", "")), 2)
+                    bars.append({
+                        "date": dt_str,
+                        "open": o,
+                        "high": h,
+                        "low": l,
+                        "close": c,
+                        "ao": o,
+                        "ah": h,
+                        "al": l,
+                        "ac": c,
+                        "volume": 0,
+                    })
+                except Exception:
+                    continue
+            return bars
+    except Exception:
+        return []
+
+
 def fetch_twse_current_month(symbol: str):
     """向台灣證交所抓取本月日成交資訊，補齊 Yahoo 可能尚未更新的當日盤後 K 棒。"""
     today_ym = datetime.now().strftime("%Y%m01")
@@ -338,6 +378,12 @@ def fetch_yahoo_daily(symbol: str, months: int = 36, preferred_suffix: str = Non
                         "ac": round(c_f * ratio, 2),
                         "volume": int((v or 0) // 1000),
                     }
+                # 若為加權指數，合併證交所本月加權指數開高低收
+                if symbol == "^TWII":
+                    for tb in fetch_twse_taiex_current_month():
+                        if tb["date"] in bar_map and bar_map[tb["date"]].get("volume"):
+                            tb["volume"] = bar_map[tb["date"]]["volume"]
+                        bar_map[tb["date"]] = tb
                 # 若為上市股，合併證交所本月資料以確保有今天最新盤後 K 棒
                 if suffix == ".TW":
                     for tb in fetch_twse_current_month(symbol):
