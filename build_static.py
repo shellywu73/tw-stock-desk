@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sys
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 
@@ -31,6 +32,93 @@ def write_json(path: str, data: dict):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
+
+
+def _safe_float(val, default=0.0):
+    try:
+        s = str(val).replace(",", "").strip()
+        return float(s) if s not in ("", "---", "N/A", "null", "None") else default
+    except Exception:
+        return default
+
+
+def fetch_all_market_fundamentals(all_tw_quotes: list) -> dict:
+    """用 4 個 TWSE/TPEx OpenAPI 一次抓齊全市場 ~1968 檔上市櫃最新季 EPS 與月營收（免逐檔打 FinMind）。"""
+    quote_map = {q["symbol"]: q for q in all_tw_quotes}
+    fund_all = {}
+
+    def ensure_entry(code, name="", market="上市"):
+        if code not in fund_all:
+            q = quote_map.get(code)
+            fund_all[code] = {
+                "symbol": code,
+                "name": name or (q["name"] if q else code),
+                "market": market,
+                "quote": q,
+                "quarterly": [],
+                "monthly": [],
+            }
+        return fund_all[code]
+
+    # 1. 上市 & 上櫃 月營收
+    rev_sources = [
+        ("上市", "https://openapi.twse.com.tw/v1/opendata/t187ap05_L"),
+        ("上櫃", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"),
+    ]
+    for mkt, url in rev_sources:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                rows = json.loads(r.read().decode("utf-8"))
+                for row in rows:
+                    code = str(row.get("公司代號", "")).strip()
+                    if len(code) != 4 or not code.isdigit():
+                        continue
+                    ym = str(row.get("資料年月", "")).strip()  # e.g. "11511"
+                    period = f"{int(ym[:3]) + 1911}/{ym[3:5]}" if len(ym) == 5 and ym.isdigit() else ym
+                    rev_bw = round(_safe_float(row.get("營業收入-當月營收")) / 1000.0)
+                    mom = round(_safe_float(row.get("營業收入-上月比較增減(%)")), 1)
+                    yoy = round(_safe_float(row.get("營業收入-去年同月增減(%)")), 1)
+                    ent = ensure_entry(code, str(row.get("公司名稱", "")).strip(), mkt)
+                    ent["monthly"] = [{"period": period, "rev": rev_bw, "mom": mom, "yoy": yoy}]
+        except Exception as e:
+            print(f"  {mkt}月營收抓取失敗: {e}")
+
+    # 2. 上市 & 上櫃 最新季綜合損益表（累計 EPS、業外收支、稅前淨利）
+    is_sources = [
+        ("上市", "https://openapi.twse.com.tw/v1/opendata/t187ap06_L_ci", "公司代號", "公司名稱", "年度", "季別"),
+        ("上櫃", "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap06_O_ci", "SecuritiesCompanyCode", "CompanyName", "Year", "Season"),
+    ]
+    for mkt, url, k_code, k_name, k_yr, k_q in is_sources:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=8) as r:
+                rows = json.loads(r.read().decode("utf-8"))
+                for row in rows:
+                    code = str(row.get(k_code, "")).strip()
+                    if len(code) != 4 or not code.isdigit():
+                        continue
+                    roc_y = int(_safe_float(row.get(k_yr), 0))
+                    ad_y = roc_y + 1911 if roc_y < 1900 and roc_y > 0 else roc_y
+                    q_num = str(row.get(k_q, "")).strip()
+                    period = f"{ad_y}Q{q_num}" if ad_y and q_num else ""
+                    cum_eps = round(_safe_float(row.get("基本每股盈餘（元）")), 2)
+                    non_op = round(_safe_float(row.get("營業外收入及支出")) / 1000.0, 1)
+                    pre_tax = round(_safe_float(row.get("稅前淨利（淨損）")) / 1000.0, 1)
+                    non_op_pct = round((non_op / abs(pre_tax)) * 100.0, 1) if pre_tax else 0.0
+                    ent = ensure_entry(code, str(row.get(k_name, "")).strip(), mkt)
+                    if period:
+                        ent["quarterly"] = [{
+                            "period": period,
+                            "eps": cum_eps,
+                            "cumEps": cum_eps,
+                            "nonOp": non_op,
+                            "nonOpPct": non_op_pct,
+                        }]
+        except Exception as e:
+            print(f"  {mkt}損益表抓取失敗: {e}")
+
+    return fund_all
 
 
 def main():
@@ -134,6 +222,16 @@ def main():
             except Exception as e:
                 print(f"  跳過: {e}")
 
+    # 5. 匯出全市場 ~1968 檔上市櫃基本面總表 (docs/api/fund_all.json)
+    print("[4/5] 匯出全市場上市櫃基本面總表 (fund_all.json)...")
+    fund_all = fetch_all_market_fundamentals(all_tw_quotes)
+    write_json(os.path.join(API_DIR, "fund_all.json"), fund_all)
+
+    # 將全市場股票代碼皆加入 index.json，讓靜態版可搜尋任一檔上市櫃股票基本面
+    for sym, ent in fund_all.items():
+        if sym not in stock_index:
+            stock_index[sym] = ent.get("name") or sym
+
     write_json(
         os.path.join(API_DIR, "index.json"),
         {
@@ -141,7 +239,7 @@ def main():
             "symbols": stock_index,
         },
     )
-    print(f"[4/4] 靜態網頁產出完成：{DOCS_DIR}")
+    print(f"[5/5] 靜態網頁產出完成：{DOCS_DIR}（含 K線 {len(all_syms)} 檔 + 全市場基本面 {len(fund_all)} 檔）")
 
 
 if __name__ == "__main__":

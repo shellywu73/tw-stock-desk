@@ -56,6 +56,7 @@
     currentEndIdx: 0,
     currentBarsLen: 0,
     marketChipsData: null,
+    staticFundAll: null, // 靜態版全市場基本面總表快取
     newHighCache: {}, // 依年份暫存已掃描完成的創新高結果，切換年份時秒切不重掃
     chipsDays: 65,
     leftOpen: true,
@@ -342,15 +343,43 @@
   }
 
   async function loadStock(sym, forceRefresh = false) {
-    const url = IS_STATIC
-      ? `./api/stock/${encodeURIComponent(sym)}.json`
-      : `/api/stock?symbol=${encodeURIComponent(sym)}&refresh=${forceRefresh ? "1" : "0"}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      showToast(`無法載入 ${sym}（靜態快照尚未收錄）`, "error");
-      return;
+    let bundle = null;
+    if (IS_STATIC) {
+      const res = await fetch(`./api/stock/${encodeURIComponent(sym)}.json`);
+      if (res.ok) {
+        bundle = await res.json();
+      } else {
+        if (!state.staticFundAll) {
+          const fRes = await fetch("./api/fund_all.json");
+          if (fRes.ok) state.staticFundAll = await fRes.json();
+        }
+        const ent = state.staticFundAll && state.staticFundAll[sym];
+        if (!ent) {
+          showToast(`靜態快照尚未收錄「${sym}」`, "error");
+          return;
+        }
+        const q = ent.quote || {};
+        const bars = q.close
+          ? [{ date: q.date || "--", open: q.open || q.close, high: q.high || q.close, low: q.low || q.close, close: q.close, volume: q.volume || 0 }]
+          : [];
+        bundle = {
+          symbol: sym,
+          updatedAt: q.date || "--",
+          isStale: false,
+          daily: { source: "全市場基本面收錄（無歷史K線）", name: ent.name, bars },
+          fundamentals: {
+            source: "證交所/櫃買 OpenAPI",
+            quarterly: ent.quarterly || [],
+            yearly: [],
+            monthly: ent.monthly || [],
+          },
+        };
+      }
+    } else {
+      const url = `/api/stock?symbol=${encodeURIComponent(sym)}&refresh=${forceRefresh ? "1" : "0"}`;
+      const res = await fetch(url);
+      bundle = await res.json();
     }
-    const bundle = await res.json();
     state.currentBundle = bundle;
 
     // 若沒有手動設定股名或為英文名稱且後端有回傳中文名稱，自動更新名稱
@@ -1040,6 +1069,9 @@
         state.searchedMeta = { symbol: check.symbol, name: check.name };
         $("inputSearchCode").value = "";
         await selectStock(check.symbol);
+        if (window.innerWidth <= 820 && state.setMobileTab) {
+          await state.setMobileTab("stock");
+        }
       } finally {
         btn.disabled = false;
         btn.textContent = "搜尋";
