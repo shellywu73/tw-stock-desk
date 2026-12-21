@@ -23,17 +23,24 @@
 ```text
 /Users/shelly/.gemini/antigravity/scratch/tw-stock-desk/
 ├── server.py                      # 後端 HTTP 伺服器、外部資料爬蟲與快取邏輯
+├── build_static.py                # GitHub Pages 靜態打包腳本（同步 shioaji-data、掃描創高、產出 docs/）
 ├── HANDOFF.md                     # 本交接手冊
-├── data/                          # 本機 JSON 快取目錄（自動建立，勿上傳公開 GitHub）
+├── .github/workflows/
+│   └── update-pages.yml           # GitHub Actions 每日盤後自動更新靜態版排程
+├── data/                          # 本機 JSON 快取目錄（已列入 .gitignore，不上傳公開 GitHub）
 │   ├── cache.json                 # 個股 K 線與基本面當日快取
-│   ├── stock_names.json           # 台股代號 -> 繁體中文名稱對照表
+│   ├── stock_names.json           # 台股代號 -> 繁體中文名稱對照表（3,208 檔）
 │   ├── market_chips_history.json  # 大盤三大法人、融資券與維持率歷史紀錄
 │   ├── highs_cache.json           # 全市場 ~1968 檔 X 年前高與當日價格快取
-│   └── eps_cache.json             # 創高個股最新單季 EPS 快取
+│   ├── eps_cache.json             # 創高個股最新單季 EPS 快取
+│   └── shioaji-data/              # Sinotrade/shioaji-data 公開歷史財報庫本機同步
+├── docs/                          # GitHub Pages 靜態網站發布目錄（由 build_static.py 產出）
+│   ├── index.html / styles.css / app.js  # IS_STATIC = true 之靜態前端
+│   └── api/                       # 靜態 JSON（fund_all.json、new-highs-*.json、market-chips.json、stock/*.json）
 └── static/
     ├── index.html                 # 頁面結構（整合 ECharts 5.5.1 & html2canvas 1.4.1 CDN）
-    ├── styles.css                 # 白底研究報表風格樣式、紅漲綠跌配色與可收合側欄
-    └── app.js                     # 前端核心：ECharts、均線扣抵、多組自選、拖拉與截圖
+    ├── styles.css                 # 白底研究報表風格樣式、紅漲綠跌配色、可收合側欄與手機版 RWD
+    └── app.js                     # 前端核心：ECharts、均線扣抵、多組自選、拖拉、截圖與靜態模式相容
 ```
 
 ---
@@ -43,7 +50,7 @@
 | Endpoint | 方法 | 說明 |
 | :--- | :--- | :--- |
 | `/api/watchlist` | `GET` | 回傳預設自選股清單 (`DEFAULT_WATCHLIST`)。 |
-| `/api/validate?symbol=XXXX` | `GET` | **代碼防呆驗證**：區分台股（4~6 碼數字開頭，查 `.TW` / `.TWO`）與美股（英文代碼，直接查 Yahoo），並透過 `get_chinese_stock_name()` 帶回繁體中文名稱。 |
+| `/api/validate?symbol=XXXX` | `GET` | **代碼與中文股名防呆驗證**：支援輸入**中文股名**（經 `resolve_tw_name_to_symbol()` 反查 `stock_names.json`）、台股 4~6 碼（查 `.TW` / `.TWO`）或美股英文代碼，並帶回繁體中文名稱。 |
 | `/api/stock?symbol=XXXX&refresh=0\|1` | `GET` | 回傳個股完整資料：`daily`（含 `open, high, low, close, ao, ah, al, ac, volume`）、`fundamentals`（`quarterly`, `yearly`, `monthly`）以及新鮮度欄位 `expectedDate`, `latestDate`, `isStale`。支援 `^TWII` 加權指數與美股。 |
 | `/api/market-chips` | `GET` | 回傳大盤三大法人買賣超（外資、投信、自營商、合計）、融資融券增減與餘額、**大盤融資維持率（不含 `00` 開頭 ETF）**，以及近半年歷史列表 `history`。 |
 | `/api/new-highs?years=1&extra=...` | `GET` | **全市場創 X 年新高掃描**：抓取全台股上市櫃所有普通股（約 1,968 檔，**不過濾成交量或熱門度**），找出今日盤中最高價 `>=` 過去 X 年最高價的個股，並補抓每檔最新單季 EPS 與 `市/櫃` 市場別；背景執行 `prewarm_hits()` 預先快取命中的個股 K 線。 |
@@ -54,7 +61,8 @@
 
 1. **台股個股 K 線與除權息還原**：
    - 主資料源：Yahoo Finance `v8/finance/chart`（`range=5y`），同時讀取 `adjclose` 計算還原係數 `ratio = adjclose / close`，產生 `ao, ah, al, ac` 供「還原日K/週K/月K」使用。
-   - **重要修正（上櫃延遲問題）**：Yahoo 的 `.TWO`（如 `6245.TWO` 立端）有時會落後一個交易日，且 TWSE OpenAPI `STOCK_DAY_ALL` 偶爾也未即時更新至今日。因此：
+   - **重要修正（加權指數 & 上櫃延遲問題）**：Yahoo 的 `^TWII` 與 `.TWO`（如 `6245.TWO` 立端）有時會落後一個交易日，且 TWSE OpenAPI `STOCK_DAY_ALL` 偶爾也未即時更新至今日。因此：
+     - `^TWII` 透過 `fetch_twse_taiex_current_month()` 合併證交所 `MI_5MINS_HIST`。
      - 上市股合併 `twse.com.tw/exchangeReport/STOCK_DAY`。
      - 上市／上櫃皆會透過 `get_cached_tw_quote()` 合併 TWSE `STOCK_DAY_ALL` / TPEx `tpex_mainboard_daily_close_quotes` 的當日資料，且嚴格檢查報價內的 `Date` 欄位是否等於應有交易日（`q_is_today`），**絕不拿舊日期覆蓋新資料**。
 2. **資料新鮮度檢查 (`get_expected_tw_date`)**：
@@ -84,14 +92,16 @@
    - **右側面板（支援 `#rightResizer` 左右拖拉寬度）** 三種模式切換：
      1. **個股基本面**：兩年季別（含 `累積EPS` 與 `業外佔稅前比%`）、5 年年度、近期月營收。
      2. **`📊 大盤籌碼`**：左圖自動切為 **加權指數 (`^TWII`)**，右欄顯示近 3～6 個月三大法人與信用交易/維持率（兩表皆有獨立捲軸與中間 `#chipsMidResizer` 調整高度），**滑鼠移至右側任一日期列，左圖同步跳出該日十字查價線**。
-     3. **`🚀 創高掃描`**：依年份（`0.5/1/2/3/5 年`）掃描全市場 ~1,968 檔，已掃描年份結果會暫存於 `state.newHighCache` 秒切不重掃；表格含 **`單季EPS`**、**`市/櫃`** 小標籤與 **`總量(張)`**，總量 `< 500 張` 自動集中於下方並標註 **`量少`**；右側提供 **`📋 複製`**（僅複製圖片到剪貼簿）與 **`⬇ 下載`**（自動命名為 `MM-DD_X年新高.png`）。
+     3. **`🚀 創高掃描`**：依年份（`0.5/1/2/3/5 年`）掃描全市場 ~1,968 檔，已掃描年份結果會暫存於 `state.newHighCache` 秒切不重掃；表格含 **`單季EPS`**、**`市/櫃`** 小標籤與 **`總量(張)`**，總量 `< 500 張` 自動集中於下方並標註 **`量少`**；若有個股資料日期落後預期交易日，上方警告條會**直接點名**，表格名稱旁亦顯示紅色 **`舊MM/DD`** 標籤；右側提供 **`📋 複製`** 與 **`⬇ 下載`**（自動命名為 `MM-DD_X年新高.png`）。
    - **上方工具列 `⬇ 匯出圖卡`**：使用 `html2canvas` 匯出無空白的乾淨 PNG（右側有開啟時一併匯出，大盤模式僅截可視日期列）。
+   - **手機版響應式設計 (RWD)**：寬度 `<= 820px` 時自動切換為行動排版，頂部選項整併進 `⚙ 選項 ▾` 下拉選單，底部提供分頁導覽列（優先檢視基本面／創高掃描，並可切換 K 線／大盤籌碼／自選股）。
 
 ---
 
-## 6. 下一步待討論／擴充方向
+## 6. GitHub Pages 靜態化與自動化 (`build_static.py`)
 
-使用者後續希望達成「**完全 0 元、電腦關機也能用手機隨時看盤**」，已初步評估最推薦方案為：
-- **GitHub Actions（每日盤後免費排程跑資料）＋ GitHub Pages（免費靜態託管）**：
-  - 保留本機 `server.py` 與 `static/` 不變。
-  - 新增 `build_static.py` 將靜態網頁與抓好的 JSON 輸出至獨立 `docs/` 目錄，並讓 `app.js` 自動偵測環境（本機走 `/api/...`，GitHub Pages 讀 `./data/...json`）。
+為達成「**完全 0 元、電腦關機也能用手機隨時看盤**」，已實作 **GitHub Actions + GitHub Pages** 雙軌架構：
+- **不影響本機開發**：本機 `server.py` 與 `static/` 維持即時抓取模式。
+- **全市場 1,996 檔歷史基本面（免撞 FinMind 限流）**：`build_static.py` 自動同步 [`Sinotrade/shioaji-data`](https://github.com/Sinotrade/shioaji-data) 至 `data/shioaji-data/`，讀取 `v1/tw/financials/json/<code>.json`（含 `monthly_revenue` 與 `statements.income_quarter` / `income_ytd`），並以 TWSE／TPEx OpenAPI 補上最新一期，輸出全市場 `docs/api/fund_all.json`。
+- **主流股與創高股打包**：掃描 `0.5 / 1 / 2 / 3 / 5` 年新高（`docs/api/new-highs-*.json`），並將預設自選、產業龍頭、成交量前 100 名、成交金額前 100 名與創高股之 K 線與財報輸出至 `docs/api/stock/*.json`。
+- **自選股隱私隔離**：靜態版使用使用者瀏覽器 `localStorage` 儲存自訂清單，不將個人自選股寫入公開 GitHub 倉庫；靜態版亦支援中文股名反查 `docs/api/index.json`。
