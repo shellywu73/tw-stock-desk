@@ -1121,14 +1121,26 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
         if len(window) < 2:
             return None
         today_bar = window[-1]
-        prev_bars = window[:-1]
-        prev_max_high = max(b["high"] for b in prev_bars)
-        prev_close = prev_bars[-1]["close"]
+        if q_is_today and today_bar["date"] < today_slash:
+            # Yahoo 尚未更新至今日，但證交所/櫃買總表已有今日收盤：歷史區間保留至昨日，今日數據全數採用官方總表
+            prev_bars = window
+            prev_max_high = max(b["high"] for b in prev_bars)
+            prev_close = prev_bars[-1]["close"]
+            bar_date = q["date"]
+            cur_high = q["high"]
+            cur_close = q["close"]
+            cur_vol = q["volume"]
+            chg_pct = q["changePct"]
+        else:
+            prev_bars = window[:-1]
+            prev_max_high = max(b["high"] for b in prev_bars)
+            prev_close = prev_bars[-1]["close"]
+            bar_date = q["date"] if q_is_today else today_bar["date"]
+            cur_high = max(today_bar["high"], q["high"]) if q_is_today else today_bar["high"]
+            cur_close = q["close"] if q_is_today else today_bar["close"]
+            cur_vol = q["volume"] if q_is_today else today_bar["volume"]
+            chg_pct = q["changePct"] if q_is_today else (round((cur_close - prev_close) / prev_close * 100, 2) if prev_close else 0.0)
 
-        cur_high = max(today_bar["high"], q["high"]) if q_is_today else today_bar["high"]
-        cur_close = q["close"] if q_is_today else today_bar["close"]
-        cur_vol = q["volume"] if q_is_today else today_bar["volume"]
-        chg_pct = q["changePct"] if q_is_today else (round((cur_close - prev_close) / prev_close * 100, 2) if prev_close else 0.0)
         mkt = q["market"] if q else ("上市" if pref_suffix == ".TW" else "上櫃")
         nm = (q["name"] if q else None) or daily.get("name") or get_chinese_stock_name(sym, sym)
 
@@ -1136,7 +1148,7 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
             highs_cache[sym] = {}
         highs_cache[sym].update({
             "date": today_str,
-            "barDate": today_bar["date"],
+            "barDate": bar_date,
             "name": nm,
             "market": mkt,
             "todayHigh": cur_high,
@@ -1151,7 +1163,7 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
                 "symbol": sym,
                 "name": nm,
                 "market": mkt,
-                "date": today_bar["date"],
+                "date": bar_date,
                 "close": cur_close,
                 "high": cur_high,
                 "prevHigh": prev_max_high,
