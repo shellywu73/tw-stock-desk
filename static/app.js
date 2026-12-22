@@ -37,7 +37,7 @@
   const state = {
     groups: [],
     activeGroupId: "g_core",
-    activeSymbol: "2850",
+    activeSymbol: "0050",
     rightMode: "stock", // "stock" | "chips" | "newhighs"
     marketMode: false, // 是否處於「大盤籌碼 + 加權指數」模式
     searchedMeta: null, // 臨時搜尋但不加入自選的股票資訊
@@ -1850,9 +1850,7 @@
 
     renderGroupSelect();
     renderStockList();
-    const activeGroup = getActiveGroup();
-    const firstSym = (activeGroup && activeGroup.stocks[0] && activeGroup.stocks[0].symbol) || "2850";
-    await selectStock(firstSym);
+    await selectStock("0050");
   }
 
   bootstrap();
