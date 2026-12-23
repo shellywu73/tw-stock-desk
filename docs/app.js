@@ -1655,7 +1655,7 @@
       state.searchedMeta = { symbol: sym, name: nm };
       if (window.innerWidth <= 820) {
         await selectStock(sym, { keepRightView: false });
-        setMobileTab("stock");
+        setMobileTab("chart");
       } else {
         await selectStock(sym, { keepRightView: true });
       }
