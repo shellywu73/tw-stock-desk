@@ -1502,15 +1502,27 @@
       const normalVol = stocks.filter((s) => (s.volume || 0) >= LOW_VOL_THRESHOLD);
       const lowVol = stocks.filter((s) => (s.volume || 0) < LOW_VOL_THRESHOLD);
 
-      $("newHighSummary").textContent = `${data.date} 掃描 ${data.scannedCount} 檔 (上市櫃共 ${data.marketTotal || data.scannedCount} 檔)，共 ${stocks.length} 檔創 ${years} 年新高 (量少 ${lowVol.length} 檔)`;
+      const ms = data.marketStatus || null;
+      const msText = ms
+        ? `｜上市 ${ms.twseCount || 0} 檔(${ms.twseDate ? ms.twseDate.slice(5) : "無"}) / 上櫃 ${ms.tpexCount || 0} 檔(${ms.tpexDate ? ms.tpexDate.slice(5) : ms.tpexSource || "無"})`
+        : "";
+      $("newHighSummary").textContent = `${data.date} 掃描 ${data.scannedCount} 檔${msText}，共 ${stocks.length} 檔創 ${years} 年新高 (量少 ${lowVol.length} 檔)`;
 
       const staleStocks = stocks.filter((s) => s.date && data.expectedDate && s.date < data.expectedDate);
       const staleBanner = $("newHighStaleBanner");
-      if (data.isStale) {
+      const mktIssues = [];
+      if (ms && (!ms.twseCount || (data.expectedDate && ms.twseDate && ms.twseDate < data.expectedDate))) {
+        mktIssues.push(`證交所上市總表(${ms.twseDate || "連線失敗"})`);
+      }
+      if (ms && (!ms.tpexCount || (data.expectedDate && ms.tpexDate && ms.tpexDate < data.expectedDate))) {
+        mktIssues.push(`櫃買上櫃總表(${ms.tpexDate || ms.tpexSource || "連線失敗"})`);
+      }
+      if (data.isStale || mktIssues.length) {
         const staleNamesText = staleStocks.length
           ? `：${staleStocks.map((s) => `${s.symbol} ${s.name}(${s.date.slice(5)})`).join("、")}`
           : "";
-        staleBanner.textContent = `⚠ 資料尚未完全更新至 ${data.expectedDate}（目前最新為 ${data.date}，有 ${data.staleCount || staleStocks.length} 檔為舊資料${staleNamesText}），請稍後再按「開始掃描」！`;
+        const mktWarnText = mktIssues.length ? `【${mktIssues.join("、")}尚未更新至 ${data.expectedDate}】` : "";
+        staleBanner.textContent = `⚠ ${mktWarnText}資料尚未完全更新至 ${data.expectedDate}（目前最新為 ${data.date}，有 ${data.staleCount || staleStocks.length} 檔為舊資料${staleNamesText}），請稍後再按「開始掃描」！`;
         staleBanner.classList.remove("hidden");
       } else {
         staleBanner.classList.add("hidden");

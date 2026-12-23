@@ -1003,9 +1003,20 @@ def _get_fallback_tpex_symbols() -> list:
     return syms
 
 
+ALL_QUOTES_META = {
+    "twseCount": 0,
+    "twseDate": "",
+    "tpexCount": 0,
+    "tpexDate": "",
+    "tpexSource": "",
+}
+
+
 def fetch_all_tw_daily_quotes() -> list:
     """從台灣證交所 (TWSE) 與櫃買中心 (TPEx) 一次抓取全市場上市櫃當日收盤報價（含逾時重試與備援）。"""
     quotes = []
+    twse_count = 0
+    twse_date = ""
     # 1. 上市 (TWSE)
     try:
         rows = _fetch_json_with_retry(
@@ -1042,6 +1053,9 @@ def fetch_all_tw_daily_quotes() -> list:
                         "changePct": chg_pct,
                         "volume": vol,
                     })
+                    twse_count += 1
+                    if ad_dt > twse_date:
+                        twse_date = ad_dt
             except Exception:
                 continue
     except Exception:
@@ -1049,6 +1063,8 @@ def fetch_all_tw_daily_quotes() -> list:
 
     # 2. 上櫃 (TPEx OpenAPI，逾時拉長至 15 秒並重試)
     tpex_count = 0
+    tpex_date = ""
+    tpex_source = ""
     try:
         rows = _fetch_json_with_retry(
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
@@ -1086,8 +1102,12 @@ def fetch_all_tw_daily_quotes() -> list:
                         "volume": vol,
                     })
                     tpex_count += 1
+                    if ad_dt > tpex_date:
+                        tpex_date = ad_dt
             except Exception:
                 continue
+        if tpex_count > 0:
+            tpex_source = "TPEx OpenAPI"
     except Exception:
         pass
 
@@ -1135,11 +1155,23 @@ def fetch_all_tw_daily_quotes() -> list:
                             "changePct": chg_pct,
                             "volume": vol,
                         })
+                        tpex_count += 1
+                        if ad_dt > tpex_date:
+                            tpex_date = ad_dt
                 except Exception:
                     continue
+            if tpex_count > 0:
+                tpex_source = "TPEx 備援接口"
         except Exception:
             pass
 
+    ALL_QUOTES_META.update({
+        "twseCount": twse_count,
+        "twseDate": twse_date,
+        "tpexCount": tpex_count,
+        "tpexDate": tpex_date,
+        "tpexSource": tpex_source or ("Yahoo .TWO 備援" if _get_fallback_tpex_symbols() else "未連線"),
+    })
     return quotes
 
 
@@ -1361,6 +1393,7 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
         "years": years,
         "scannedCount": len(pool),
         "marketTotal": len(all_quotes),
+        "marketStatus": dict(ALL_QUOTES_META),
         "date": latest_date or expected_scan_date,
         "expectedDate": expected_scan_date,
         "isStale": is_scan_stale,
