@@ -996,7 +996,7 @@ def _get_fallback_tpex_symbols() -> list:
             try:
                 with open(os.path.join(sj_fin_dir, fn), "r", encoding="utf-8") as f:
                     d = json.load(f)
-                if d.get("market") in ("OTC", "TPEx", "上櫃"):
+                if str(d.get("market", "")).strip().lower() in ("otc", "tpex", "上櫃"):
                     syms.append(code)
             except Exception:
                 continue
