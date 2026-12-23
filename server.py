@@ -965,95 +965,180 @@ def get_cached_tw_quote(symbol: str):
     return ALL_QUOTES_MEM["map"].get(symbol)
 
 
+def _fetch_json_with_retry(url: str, timeout: int = 15, retries: int = 2):
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+    }
+    for attempt in range(retries + 1):
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            if attempt < retries:
+                time.sleep(1.5)
+    return None
+
+
+def _get_fallback_tpex_symbols() -> list:
+    """當 TPEx 官網連線失敗時，從本地 shioaji-data 讀取上櫃 4 碼股票清單作備援。"""
+    sj_fin_dir = os.path.join(DATA_DIR, "shioaji-data", "v1", "tw", "financials", "json")
+    syms = []
+    if os.path.isdir(sj_fin_dir):
+        for fn in os.listdir(sj_fin_dir):
+            if not fn.endswith(".json"):
+                continue
+            code = fn[:-5]
+            if len(code) != 4 or not code.isdigit() or code.startswith("00"):
+                continue
+            try:
+                with open(os.path.join(sj_fin_dir, fn), "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                if d.get("market") in ("OTC", "TPEx", "上櫃"):
+                    syms.append(code)
+            except Exception:
+                continue
+    return syms
+
+
 def fetch_all_tw_daily_quotes() -> list:
-    """從台灣證交所 (TWSE) 與櫃買中心 (TPEx) 一次抓取全市場上市櫃當日收盤報價。"""
+    """從台灣證交所 (TWSE) 與櫃買中心 (TPEx) 一次抓取全市場上市櫃當日收盤報價（含逾時重試與備援）。"""
     quotes = []
     # 1. 上市 (TWSE)
     try:
-        req = urllib.request.Request(
+        rows = _fetch_json_with_retry(
             "https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL",
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            rows = json.loads(resp.read().decode("utf-8"))
-            for r in rows:
-                code = str(r.get("Code", "")).strip()
-                if len(code) != 4 or not code.isdigit() or code.startswith("00"):
-                    continue
-                try:
-                    raw_dt = str(r.get("Date", "")).strip()  # e.g. "1151218"
-                    ad_dt = ""
-                    if len(raw_dt) == 7 and raw_dt.isdigit():
-                        ad_dt = f"{int(raw_dt[:3]) + 1911}/{raw_dt[3:5]}/{raw_dt[5:7]}"
-                    vol = int(str(r.get("TradeVolume", "0")).replace(",", "")) // 1000
-                    op = float(str(r.get("OpeningPrice", "0")).replace(",", "") or 0)
-                    high = float(str(r.get("HighestPrice", "0")).replace(",", ""))
-                    lo = float(str(r.get("LowestPrice", "0")).replace(",", "") or 0)
-                    close = float(str(r.get("ClosingPrice", "0")).replace(",", ""))
-                    chg = float(str(r.get("Change", "0")).replace(",", ""))
-                    if close > 0 and high > 0:
-                        prev_c = close - chg
-                        chg_pct = round((chg / prev_c) * 100, 2) if prev_c > 0 else 0.0
-                        quotes.append({
-                            "symbol": code,
-                            "name": str(r.get("Name", code)).strip(),
-                            "market": "上市",
-                            "date": ad_dt,
-                            "open": op or close,
-                            "high": high,
-                            "low": lo or close,
-                            "close": close,
-                            "changePct": chg_pct,
-                            "volume": vol,
-                        })
-                except Exception:
-                    continue
+            timeout=15, retries=2,
+        ) or []
+        for r in rows:
+            code = str(r.get("Code", "")).strip()
+            if len(code) != 4 or not code.isdigit() or code.startswith("00"):
+                continue
+            try:
+                raw_dt = str(r.get("Date", "")).strip()  # e.g. "1151218"
+                ad_dt = ""
+                if len(raw_dt) == 7 and raw_dt.isdigit():
+                    ad_dt = f"{int(raw_dt[:3]) + 1911}/{raw_dt[3:5]}/{raw_dt[5:7]}"
+                vol = int(str(r.get("TradeVolume", "0")).replace(",", "")) // 1000
+                op = float(str(r.get("OpeningPrice", "0")).replace(",", "") or 0)
+                high = float(str(r.get("HighestPrice", "0")).replace(",", ""))
+                lo = float(str(r.get("LowestPrice", "0")).replace(",", "") or 0)
+                close = float(str(r.get("ClosingPrice", "0")).replace(",", ""))
+                chg = float(str(r.get("Change", "0")).replace(",", ""))
+                if close > 0 and high > 0:
+                    prev_c = close - chg
+                    chg_pct = round((chg / prev_c) * 100, 2) if prev_c > 0 else 0.0
+                    quotes.append({
+                        "symbol": code,
+                        "name": str(r.get("Name", code)).strip(),
+                        "market": "上市",
+                        "date": ad_dt,
+                        "open": op or close,
+                        "high": high,
+                        "low": lo or close,
+                        "close": close,
+                        "changePct": chg_pct,
+                        "volume": vol,
+                    })
+            except Exception:
+                continue
     except Exception:
         pass
 
-    # 2. 上櫃 (TPEx)
+    # 2. 上櫃 (TPEx OpenAPI，逾時拉長至 15 秒並重試)
+    tpex_count = 0
     try:
-        req = urllib.request.Request(
+        rows = _fetch_json_with_retry(
             "https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes",
-            headers={"User-Agent": "Mozilla/5.0"},
-        )
-        with urllib.request.urlopen(req, timeout=6) as resp:
-            rows = json.loads(resp.read().decode("utf-8"))
-            for r in rows:
-                code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            timeout=15, retries=2,
+        ) or []
+        for r in rows:
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            if len(code) != 4 or not code.isdigit() or code.startswith("00"):
+                continue
+            try:
+                raw_dt = str(r.get("Date", "")).strip()  # e.g. "1151221"
+                ad_dt = ""
+                if len(raw_dt) == 7 and raw_dt.isdigit():
+                    ad_dt = f"{int(raw_dt[:3]) + 1911}/{raw_dt[3:5]}/{raw_dt[5:7]}"
+                vol = int(str(r.get("TradingShares", "0")).replace(",", "")) // 1000
+                op = float(str(r.get("Open", "0")).replace(",", "") or 0)
+                high = float(str(r.get("High", "0")).replace(",", ""))
+                lo = float(str(r.get("Low", "0")).replace(",", "") or 0)
+                close = float(str(r.get("Close", "0")).replace(",", ""))
+                chg_str = str(r.get("Change", "0")).replace(",", "").replace("+", "")
+                chg = float(chg_str) if chg_str not in ("---", "") else 0.0
+                if close > 0 and high > 0:
+                    prev_c = close - chg
+                    chg_pct = round((chg / prev_c) * 100, 2) if prev_c > 0 else 0.0
+                    quotes.append({
+                        "symbol": code,
+                        "name": str(r.get("CompanyName", code)).strip(),
+                        "market": "上櫃",
+                        "date": ad_dt,
+                        "open": op or close,
+                        "high": high,
+                        "low": lo or close,
+                        "close": close,
+                        "changePct": chg_pct,
+                        "volume": vol,
+                    })
+                    tpex_count += 1
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    # 3. 櫃買第二備援（傳統盤後 JSON 接口）
+    if tpex_count == 0:
+        try:
+            d_obj = _fetch_json_with_retry(
+                "https://www.tpex.org.tw/web/stock/aftertrading/daily_close_quotes/stk_quote_result.php?l=zh-tw&o=json",
+                timeout=15, retries=1,
+            ) or {}
+            raw_dt = str(d_obj.get("date", "")).strip()  # e.g. "115/12/23" or "2026/12/23"
+            ad_dt = raw_dt
+            if "/" in raw_dt:
+                parts = raw_dt.split("/")
+                if len(parts) == 3 and parts[0].isdigit() and int(parts[0]) < 1900:
+                    ad_dt = f"{int(parts[0]) + 1911}/{parts[1].zfill(2)}/{parts[2].zfill(2)}"
+            tables = d_obj.get("tables") or []
+            aa_data = (tables[0].get("data") if tables else None) or d_obj.get("aaData") or []
+            for row in aa_data:
+                if not isinstance(row, list) or len(row) < 8:
+                    continue
+                code = str(row[0]).strip()
                 if len(code) != 4 or not code.isdigit() or code.startswith("00"):
                     continue
                 try:
-                    raw_dt = str(r.get("Date", "")).strip()  # e.g. "1151221"
-                    ad_dt = ""
-                    if len(raw_dt) == 7 and raw_dt.isdigit():
-                        ad_dt = f"{int(raw_dt[:3]) + 1911}/{raw_dt[3:5]}/{raw_dt[5:7]}"
-                    vol = int(str(r.get("TradingShares", "0")).replace(",", "")) // 1000
-                    op = float(str(r.get("Open", "0")).replace(",", "") or 0)
-                    high = float(str(r.get("High", "0")).replace(",", ""))
-                    lo = float(str(r.get("Low", "0")).replace(",", "") or 0)
-                    close = float(str(r.get("Close", "0")).replace(",", ""))
-                    chg_str = str(r.get("Change", "0")).replace(",", "").replace("+", "")
-                    chg = float(chg_str) if chg_str not in ("---", "") else 0.0
+                    close = float(str(row[2]).replace(",", ""))
+                    chg_s = str(row[3]).replace(",", "").replace("+", "")
+                    chg = float(chg_s) if chg_s not in ("---", "", "除息", "除權") else 0.0
+                    op = float(str(row[4]).replace(",", "") or close)
+                    high = float(str(row[5]).replace(",", "") or close)
+                    lo = float(str(row[6]).replace(",", "") or close)
+                    vol = int(str(row[7]).replace(",", "")) // 1000
                     if close > 0 and high > 0:
                         prev_c = close - chg
                         chg_pct = round((chg / prev_c) * 100, 2) if prev_c > 0 else 0.0
                         quotes.append({
                             "symbol": code,
-                            "name": str(r.get("CompanyName", code)).strip(),
+                            "name": str(row[1]).strip(),
                             "market": "上櫃",
                             "date": ad_dt,
-                            "open": op or close,
+                            "open": op,
                             "high": high,
-                            "low": lo or close,
+                            "low": lo,
                             "close": close,
                             "changePct": chg_pct,
                             "volume": vol,
                         })
                 except Exception:
                     continue
-    except Exception:
-        pass
+        except Exception:
+            pass
 
     return quotes
 
@@ -1072,8 +1157,11 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
         except Exception:
             highs_cache = {}
 
-    # 掃描全市場所有上市櫃個股，不依成交量或熱門度過濾
-    pool = list(dict.fromkeys([q["symbol"] for q in all_quotes] + (extra_symbols or [])))
+    # 掃描全市場所有上市櫃個股；若櫃買連線完全失敗，則從本地 shioaji-data 補入上櫃清單走 Yahoo .TWO
+    tpex_present = any(q.get("market") == "上櫃" for q in all_quotes)
+    fallback_tpex = _get_fallback_tpex_symbols() if not tpex_present else []
+    fallback_tpex_set = set(fallback_tpex)
+    pool = list(dict.fromkeys([q["symbol"] for q in all_quotes] + fallback_tpex + (extra_symbols or [])))
 
     lookback_bars = max(20, int(years * 245))
     hits = []
@@ -1112,7 +1200,7 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
                 }
             return None
 
-        pref_suffix = ".TWO" if (q and q.get("market") == "上櫃") else ".TW"
+        pref_suffix = ".TWO" if ((q and q.get("market") == "上櫃") or sym in fallback_tpex_set) else ".TW"
         daily = fetch_yahoo_daily(sym, months=60 if years > 1 else 24, preferred_suffix=pref_suffix)
         if not daily or not daily.get("bars"):
             return None
