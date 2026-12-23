@@ -2,9 +2,12 @@ name: Daily Update Stock Desk (GitHub Pages)
 
 on:
   schedule:
-    # 台灣時間週一至週五 14:30 (UTC 06:30) 與 18:30 (UTC 10:30) 自動更新
+    # 台灣時間週一至週五 14:30 (UTC 06:30)、18:30 (UTC 10:30) 固定更新
+    # 19:30 (UTC 11:30) 與 21:00 (UTC 13:00) 為智慧補抓：若當日已抓齊 >= 1800 檔且無舊資料則跳過
     - cron: "30 6 * * 1-5"
     - cron: "30 10 * * 1-5"
+    - cron: "30 11 * * 1-5"
+    - cron: "0 13 * * 1-5"
   workflow_dispatch:
 
 permissions:
@@ -22,13 +25,39 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Check if retry is needed
+        id: check_needed
+        env:
+          TZ: Asia/Taipei
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          from datetime import datetime
+          now = datetime.now()
+          # 19:00 以後的班次才檢查是否已經完整，完整就跳過
+          skip = False
+          if now.hour >= 19 and os.path.exists("docs/api/new-highs-3.json"):
+              try:
+                  d = json.load(open("docs/api/new-highs-3.json"))
+                  today_slash = now.strftime("%Y/%m/%d")
+                  if d.get("date") == today_slash and (d.get("marketTotal") or 0) >= 1800 and not d.get("isStale"):
+                      skip = True
+              except Exception:
+                  pass
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"run_build={'false' if skip else 'true'}\n")
+          print("skip retry:" if skip else "run build:", skip)
+          EOF
+
       - name: Build static snapshot in docs/
+        if: steps.check_needed.outputs.run_build == 'true'
         env:
           TZ: Asia/Taipei
         run: |
           python3 build_static.py
 
       - name: Commit and push updated docs/
+        if: steps.check_needed.outputs.run_build == 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
