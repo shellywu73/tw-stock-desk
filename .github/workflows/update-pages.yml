@@ -40,7 +40,9 @@ jobs:
               try:
                   d = json.load(open("docs/api/new-highs-3.json"))
                   today_slash = now.strftime("%Y/%m/%d")
-                  if d.get("date") == today_slash and (d.get("marketTotal") or 0) >= 1800 and not d.get("isStale"):
+                  ms = d.get("marketStatus") or {}
+                  mkt_ok = (ms.get("twseCount", 0) >= 950 and ms.get("tpexCount", 0) >= 800 and ms.get("twseDate") == today_slash and ms.get("tpexDate") == today_slash) if ms else True
+                  if d.get("date") == today_slash and (d.get("marketTotal") or 0) >= 1900 and mkt_ok and not d.get("isStale"):
                       skip = True
               except Exception:
                   pass
