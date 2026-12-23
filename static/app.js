@@ -1251,6 +1251,34 @@
       }
     });
 
+    // 本機一鍵打包並上傳至 GitHub Pages（靜態線上版自動隱藏）
+    const btnPublish = $("btnPublishPages");
+    if (btnPublish) {
+      if (IS_STATIC) {
+        btnPublish.classList.add("hidden");
+      } else {
+        btnPublish.addEventListener("click", async () => {
+          btnPublish.disabled = true;
+          btnPublish.textContent = "⏳ 上傳中...";
+          showToast("正在從本機打包全市場資料並上傳 GitHub（約需 1~3 分鐘）...");
+          try {
+            const res = await fetch("/api/publish", { method: "POST" });
+            const data = await res.json();
+            if (data.ok) {
+              showToast(data.message || "✅ 已上傳至 GitHub Pages");
+            } else {
+              showToast(data.error || "上傳失敗", "error");
+            }
+          } catch (_) {
+            showToast("上傳請求逾時或失敗，請檢查終端機狀態", "error");
+          } finally {
+            btnPublish.disabled = false;
+            btnPublish.textContent = "☁ 上傳線上版";
+          }
+        });
+      }
+    }
+
     $("btnExportPng").addEventListener("click", async () => {
       if (!chart) return;
       const btn = $("btnExportPng");

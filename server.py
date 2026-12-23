@@ -12,6 +12,8 @@ import math
 import os
 import random
 import socketserver
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -1279,6 +1281,47 @@ def scan_new_highs(years: float = 1.0, extra_symbols=None) -> dict:
     }
 
 
+PUBLISH_LOCK = threading.Lock()
+
+
+def publish_to_github() -> dict:
+    """在本機執行 build_static.py 並自動 commit / push docs/ 至 GitHub。"""
+    if not PUBLISH_LOCK.acquire(blocking=False):
+        return {"ok": False, "error": "正在打包上傳中，請稍候再試"}
+    try:
+        subprocess.run(
+            ["git", "-C", BASE_DIR, "pull", "--rebase", "origin", "main"],
+            capture_output=True, text=True, timeout=60, check=False,
+        )
+        build_res = subprocess.run(
+            [sys.executable, os.path.join(BASE_DIR, "build_static.py")],
+            cwd=BASE_DIR, capture_output=True, text=True, timeout=420,
+        )
+        if build_res.returncode != 0:
+            err = (build_res.stderr or build_res.stdout or "build_static.py 失敗").strip().splitlines()[-1]
+            return {"ok": False, "error": f"打包失敗：{err}"}
+
+        subprocess.run(["git", "-C", BASE_DIR, "add", "docs/"], check=True, timeout=30)
+        diff_res = subprocess.run(["git", "-C", BASE_DIR, "diff", "--cached", "--quiet"])
+        if diff_res.returncode == 0:
+            return {"ok": True, "message": "docs/ 已經是最新狀態，無需重複上傳"}
+
+        msg = f"chore: update static snapshot from local ({datetime.now().strftime('%Y-%m-%d %H:%M')})"
+        subprocess.run(["git", "-C", BASE_DIR, "commit", "-m", msg], check=True, capture_output=True, text=True, timeout=30)
+        push_res = subprocess.run(
+            ["git", "-C", BASE_DIR, "push", "origin", "main"],
+            capture_output=True, text=True, timeout=120,
+        )
+        if push_res.returncode != 0:
+            err = (push_res.stderr or push_res.stdout or "git push 失敗").strip().splitlines()[-1]
+            return {"ok": False, "error": f"推送 GitHub 失敗（請先確認 GitHub Desktop/終端機已登入）：{err}"}
+        return {"ok": True, "message": "✅ 已打包並上傳至 GitHub！約 1~2 分鐘後線上版會同步更新"}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+    finally:
+        PUBLISH_LOCK.release()
+
+
 class TwStockDeskHandler(http.server.SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=STATIC_DIR, **kwargs)
@@ -1322,10 +1365,21 @@ class TwStockDeskHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json(bundle)
             return
 
+        if parsed.path == "/api/publish":
+            self._send_json(publish_to_github())
+            return
+
         if parsed.path == "/":
             self.path = "/index.html"
 
         super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        if parsed.path == "/api/publish":
+            self._send_json(publish_to_github())
+            return
+        self._send_json({"error": "Not found"}, status=404)
 
     def _send_json(self, obj: dict, status: int = 200):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
