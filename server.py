@@ -1457,7 +1457,7 @@ def publish_to_github() -> dict:
         return {"ok": False, "error": "正在打包上傳中，請稍候再試"}
     try:
         subprocess.run(
-            ["git", "-C", BASE_DIR, "pull", "--rebase", "origin", "main"],
+            ["git", "-C", BASE_DIR, "pull", "--no-rebase", "-X", "theirs", "origin", "main"],
             capture_output=True, text=True, timeout=60, check=False,
         )
         build_res = subprocess.run(

@@ -7,8 +7,8 @@ echo "=========================================="
 echo "  台股看盤室 - 一鍵打包並上傳至 GitHub"
 echo "=========================================="
 
-echo "[1/4] 先同步遠端最新進度 (git pull --rebase)..."
-git pull --rebase origin main || echo "⚠ 同步遠端略過，繼續使用本機分支"
+echo "[1/4] 先同步遠端最新進度 (git pull)..."
+git pull --no-rebase -X theirs origin main || echo "⚠ 同步遠端略過，繼續使用本機分支"
 
 echo "[2/4] 執行 build_static.py 抓取盤後資料並打包 docs/..."
 python3 build_static.py
