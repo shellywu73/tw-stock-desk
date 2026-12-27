@@ -35,20 +35,66 @@ STOCK_NAMES_CACHE = {}
 ALL_QUOTES_MEM = {"ts": 0, "map": {}}
 
 
+TW_HOLIDAYS_CACHE = {"date": "", "dates": set()}
+
+
+def get_tw_holidays() -> set:
+    """取得台灣證交所休市日清單（每日快取一次，含常見固定國定假日保底）。"""
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    if TW_HOLIDAYS_CACHE["date"] == today_str and TW_HOLIDAYS_CACHE["dates"]:
+        return TW_HOLIDAYS_CACHE["dates"]
+
+    yr = datetime.now().year
+    holidays = {
+        f"{yr}/01/01", f"{yr}/02/28", f"{yr}/04/04", f"{yr}/05/01", f"{yr}/10/10", f"{yr}/12/25",
+    }
+    hol_file = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "tw_holidays.json")
+    if os.path.exists(hol_file):
+        try:
+            with open(hol_file, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            if saved.get("date") == today_str and saved.get("dates"):
+                holidays.update(saved["dates"])
+                TW_HOLIDAYS_CACHE["date"] = today_str
+                TW_HOLIDAYS_CACHE["dates"] = holidays
+                return holidays
+        except Exception:
+            pass
+
+    try:
+        req = urllib.request.Request(
+            "https://openapi.twse.com.tw/v1/holidaySchedule/holidaySchedule",
+            headers={"User-Agent": "Mozilla/5.0"},
+        )
+        with urllib.request.urlopen(req, timeout=6) as resp:
+            rows = json.loads(resp.read().decode("utf-8"))
+            for r in rows:
+                raw_dt = str(r.get("Date", "")).strip()  # e.g. "1150101" or "20260101"
+                if len(raw_dt) == 7 and raw_dt.isdigit():
+                    holidays.add(f"{int(raw_dt[:3]) + 1911}/{raw_dt[3:5]}/{raw_dt[5:7]}")
+                elif len(raw_dt) == 8 and raw_dt.isdigit():
+                    holidays.add(f"{raw_dt[:4]}/{raw_dt[4:6]}/{raw_dt[6:8]}")
+        os.makedirs(os.path.dirname(hol_file), exist_ok=True)
+        with open(hol_file, "w", encoding="utf-8") as f:
+            json.dump({"date": today_str, "dates": sorted(holidays)}, f, ensure_ascii=False)
+    except Exception:
+        pass
+
+    TW_HOLIDAYS_CACHE["date"] = today_str
+    TW_HOLIDAYS_CACHE["dates"] = holidays
+    return holidays
+
+
 def get_expected_tw_date(cutoff_hour: int = 14, cutoff_minute: int = 0) -> str:
-    """計算台灣股市應已更新的最新交易日（平日 cutoff_hour:cutoff_minute 後為當日，之前為前一交易日；週末為週五）。"""
+    """計算台灣股市應已更新的最新交易日（自動排除週末與證交所國定假日）。"""
     now = datetime.now()
-    wd = now.weekday()  # 0=Mon .. 6=Sun
-    if wd == 5:  # Sat -> Fri
-        target = now - timedelta(days=1)
-    elif wd == 6:  # Sun -> Fri
-        target = now - timedelta(days=2)
-    else:
-        past_cutoff = (now.hour > cutoff_hour) or (now.hour == cutoff_hour and now.minute >= cutoff_minute)
-        if past_cutoff:
-            target = now
-        else:
-            target = now - timedelta(days=3 if wd == 0 else 1)
+    holidays = get_tw_holidays()
+    past_cutoff = (now.hour > cutoff_hour) or (now.hour == cutoff_hour and now.minute >= cutoff_minute)
+    target = now if (now.weekday() < 5 and past_cutoff and now.strftime("%Y/%m/%d") not in holidays) else (now - timedelta(days=1))
+    for _ in range(15):
+        if target.weekday() < 5 and target.strftime("%Y/%m/%d") not in holidays:
+            break
+        target -= timedelta(days=1)
     return target.strftime("%Y/%m/%d")
 
 DEFAULT_WATCHLIST = [

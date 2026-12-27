@@ -25,30 +25,39 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Check if retry is needed
+      - name: Check if trading day and update needed
         id: check_needed
         env:
           TZ: Asia/Taipei
         run: |
           python3 - <<'EOF'
-          import json, os
+          import json, os, sys
           from datetime import datetime
+          sys.path.insert(0, ".")
+          import server
+
           now = datetime.now()
-          # 19:00 以後的班次才檢查是否已經完整，完整就跳過
+          today_slash = now.strftime("%Y/%m/%d")
+          holidays = server.get_tw_holidays()
+
           skip = False
-          if now.hour >= 19 and os.path.exists("docs/api/new-highs-3.json"):
+          reason = ""
+          if now.weekday() >= 5 or today_slash in holidays:
+              skip = True
+              reason = f"non-trading day ({today_slash})"
+          elif now.hour >= 19 and os.path.exists("docs/api/new-highs-3.json"):
               try:
                   d = json.load(open("docs/api/new-highs-3.json"))
-                  today_slash = now.strftime("%Y/%m/%d")
                   ms = d.get("marketStatus") or {}
                   mkt_ok = (ms.get("twseCount", 0) >= 950 and ms.get("tpexCount", 0) >= 800 and ms.get("twseDate") == today_slash and ms.get("tpexDate") == today_slash) if ms else True
                   if d.get("date") == today_slash and (d.get("marketTotal") or 0) >= 1900 and mkt_ok and not d.get("isStale"):
                       skip = True
+                      reason = "already complete for today"
               except Exception:
                   pass
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
               out.write(f"run_build={'false' if skip else 'true'}\n")
-          print("skip retry:" if skip else "run build:", skip)
+          print("run_build:", not skip, reason)
           EOF
 
       - name: Build static snapshot in docs/
