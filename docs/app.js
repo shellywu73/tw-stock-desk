@@ -37,7 +37,7 @@
   const state = {
     groups: [],
     activeGroupId: "g_core",
-    activeSymbol: "0050",
+    activeSymbol: "^TWII",
     rightMode: "stock", // "stock" | "chips" | "newhighs"
     marketMode: false, // 是否處於「大盤籌碼 + 加權指數」模式
     searchedMeta: null, // 臨時搜尋但不加入自選的股票資訊
@@ -1864,7 +1864,7 @@
     state.todayBarOpen = localStorage.getItem("tw_stock_desk_today_bar") === "1";
     applyPanelState();
     if (isMobile && state.setMobileTab) {
-      document.body.classList.add("mobile-tab-stock");
+      document.body.classList.add("mobile-tab-chart");
     }
 
     // Load Multi-Group Watchlist (or migrate legacy)
@@ -1890,7 +1890,11 @@
 
     renderGroupSelect();
     renderStockList();
-    await selectStock("0050");
+    setRightMode("chips");
+    await Promise.all([selectStock("^TWII"), renderMarketChipsHistory()]);
+    if (isMobile && state.setMobileTab) {
+      state.setMobileTab("chart");
+    }
   }
 
   bootstrap();
